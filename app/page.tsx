@@ -1,243 +1,793 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { QRCodeSVG } from 'qrcode.react';
-import { Bar, Doughnut, Line } from 'react-chartjs-2';
-import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, ArcElement, PointElement, LineElement, Tooltip, Legend, Filler } from 'chart.js';
-ChartJS.register(CategoryScale, LinearScale, BarElement, ArcElement, PointElement, LineElement, Tooltip, Legend, Filler);
-import { createClient } from '@/lib/supabase/client';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import type { User } from '@supabase/supabase-js';
-import { Activity, ArrowDownLeft, Boxes, Building2, CheckCircle2, ChevronDown, CircleAlert, ClipboardList, Download, FileText, Home, KeyRound, LogIn, LogOut, Package, Plus, Printer, Search, Settings2, ShieldCheck, ShoppingBag, UserRound, Users, Wrench } from 'lucide-react';
+import { createClient } from '@/lib/supabase/client';
+import { fetchAllRows, isSchemaUpgradeMissingError } from '@/lib/supabase/data';
+import { ROLE_LABELS, normalizeRole } from '@/lib/constants';
+import type {
+  AppRole,
+  Asset,
+  AssetDisposal,
+  AssetTransfer,
+  AuditLog,
+  CatalogItem,
+  Category,
+  Loan,
+  Location,
+  MaintenanceTicket,
+  ManagedProfile,
+  NotificationLog,
+  PageId,
+  Procurement,
+  StockBalance,
+  StockMovement,
+  StocktakeAssetLine,
+  StocktakeLine,
+  StocktakeSession,
+  SummaryRow,
+  Supplier,
+  Unit,
+} from '@/lib/types';
+import { AuthGate } from '@/components/AuthGate';
+import { DashboardView } from '@/components/DashboardView';
+import { AssetsView } from '@/components/AssetsView';
+import { ProcurementView } from '@/components/ProcurementView';
+import { LoansView } from '@/components/LoansView';
+import { MaintenanceView } from '@/components/MaintenanceView';
+import { ConsumablesView } from '@/components/ConsumablesView';
+import { StocktakeView } from '@/components/StocktakeView';
+import { DisposalsView } from '@/components/DisposalsView';
+import { MasterDataView } from '@/components/MasterDataView';
+import { ReportsView } from '@/components/ReportsView';
+import { QrPrintView } from '@/components/QrPrintView';
+import { AuditLogsView } from '@/components/AuditLogsView';
+import { UsersView } from '@/components/UsersView';
+import {
+  Activity,
+  ArrowDownLeft,
+  Boxes,
+  Building2,
+  CheckCircle2,
+  ChevronDown,
+  CircleAlert,
+  ClipboardList,
+  Database,
+  FileText,
+  History,
+  Home,
+  LogOut,
+  Package,
+  QrCode,
+  Search,
+  ShoppingBag,
+  Trash2,
+  Users,
+  Wrench,
+} from 'lucide-react';
 
-type Role = 'super_admin' | 'admin' | 'user' | 'guest' | 'global_viewer' | 'operator';
-type Unit = { id: string; code: string; name: string };
-type Asset = { id: string; unit_id: string; item_id: string; asset_code: string; serial_number: string | null; acquired_at: string | null; acquisition_cost: number | null; location_id: string | null; custodian_name: string | null; condition: string; status: string; notes: string | null; units?: { code: string; name: string } | null; item_catalog?: { name: string; item_code: string } | null; locations?: { name: string } | null };
-type Catalog = { id: string; item_code: string; name: string; kind: 'asset' | 'consumable'; unit_of_measure: string; minimum_stock: number; brand: string | null; model: string | null; specification: string | null; status: string; category_id: string | null };
-type Loan = { id: string; unit_id: string; asset_id: string; borrower_name: string; purpose: string | null; use_location: string | null; borrowed_at: string; due_at: string | null; returned_at: string | null; return_condition: string | null; notes: string | null; assets?: { asset_code: string; item_catalog?: { name: string } | null } | null; units?: { code: string } | null };
-type Procurement = { id: string; unit_id: string; supplier_id: string | null; document_number: string | null; document_kind: string; status: string; document_date: string | null; received_at: string | null; total_amount: number; notes: string | null; units?: { code: string } | null; suppliers?: { name: string } | null; procurement_lines?: { id: string; description: string; quantity_ordered: number; quantity_received: number; unit_cost: number; item_id: string | null }[] | null };
-type Movement = { id: string; unit_id: string; item_id: string; location_id?: string | null; movement_kind: string; quantity_delta: number; occurred_at: string; note: string | null; item_catalog?: { name: string; item_code: string; unit_of_measure: string } | null; units?: { code: string } | null };
-type Session = { id: string; unit_id: string; title: string; counted_at: string; status: string; notes: string | null; units?: { code: string } | null };
-type CountLine = { id: string; unit_id: string; session_id: string; item_id: string; location_id: string | null; system_quantity: number; counted_quantity: number; note: string | null; item_catalog?: {name:string;item_code:string;unit_of_measure:string} | null; locations?: {name:string} | null; stocktake_sessions?: {title:string;counted_at:string;units?:{code:string}|null} | null };
-type Maintenance = { id: string; unit_id: string; asset_id: string; serviced_at: string; maintenance_type: string; cost: number; technician: string | null; notes: string | null; assets?: { asset_code: string; item_catalog?: { name: string } | null } | null; units?: { code: string } | null };
-type Managed = { id: string; email: string | null; full_name: string; role: Role; is_active: boolean };
-type Page = 'Dashboard' | 'Aset Tetap' | 'Barang Habis Pakai' | 'Pengadaan & Penerimaan' | 'Stock Opname' | 'Peminjaman & Mutasi' | 'Perawatan' | 'Laporan' | 'Cetak QR' | 'Pengguna & Peran';
-type FormKind = 'asset' | 'catalog' | 'procurement' | 'loan' | 'movement' | 'stocktake' | 'countline' | 'maintenance';
-type Row = Record<string, any>;
-const nav: { label: Page; icon: any }[] = [
-  { label: 'Dashboard', icon: Home }, { label: 'Aset Tetap', icon: Boxes }, { label: 'Barang Habis Pakai', icon: Package },
-  { label: 'Pengadaan & Penerimaan', icon: ShoppingBag }, { label: 'Stock Opname', icon: ClipboardList },
-  { label: 'Peminjaman & Mutasi', icon: ArrowDownLeft }, { label: 'Perawatan', icon: Wrench },
-  { label: 'Laporan', icon: FileText }, { label: 'Cetak QR', icon: Activity }, { label: 'Pengguna & Peran', icon: Users },
+const NAV_ITEMS: { label: PageId; icon: typeof Home; group: 'main' | 'ops' | 'admin'; superOnly?: boolean }[] = [
+  { label: 'Dashboard', icon: Home, group: 'main' },
+  { label: 'Pengadaan', icon: ShoppingBag, group: 'main' },
+  { label: 'Aset Tetap', icon: Boxes, group: 'main' },
+  { label: 'Peminjaman', icon: ArrowDownLeft, group: 'main' },
+  { label: 'Perawatan', icon: Wrench, group: 'main' },
+  { label: 'Kartu Stok BHP', icon: Package, group: 'main' },
+  { label: 'Stock Opname', icon: ClipboardList, group: 'ops' },
+  { label: 'Penghapusan', icon: Trash2, group: 'ops' },
+  { label: 'Master Data', icon: Database, group: 'ops' },
+  { label: 'Laporan', icon: FileText, group: 'ops' },
+  { label: 'Cetak QR', icon: QrCode, group: 'ops' },
+  { label: 'Audit Log', icon: History, group: 'admin' },
+  { label: 'Pengguna & Peran', icon: Users, group: 'admin', superOnly: true },
 ];
-const roles: Role[] = ['super_admin', 'admin', 'user', 'guest'];
-const roleNames: Record<Role, string> = { super_admin: 'Super Admin', admin: 'Admin', user: 'User', guest: 'Guest', global_viewer: 'Guest', operator: 'User' };
-const statusNames: Record<string, string> = { available: 'Tersedia', loaned: 'Dipinjam', in_repair: 'Dalam perawatan', retired: 'Pensiun', disposed: 'Dihapus', lost: 'Hilang', draft: 'Draft', pending_review: 'Menunggu tinjauan', partially_received: 'Diterima sebagian', received: 'Diterima', cancelled: 'Dibatalkan', in_progress: 'Berjalan', submitted: 'Diajukan', approved: 'Disetujui' };
-const fmtMoney = (n: number | null | undefined) => n == null ? '—' : new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(Number(n));
-const fmtDate = (v: string | null | undefined) => v ? new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeZone: 'Asia/Jakarta' }).format(new Date(`${v.slice(0,10)}T12:00:00+07:00`)) : '—';
-const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
-const emptyForm = (kind: FormKind): Row => {
-  if (kind === 'asset') return { unit_id: '', item_id: '', asset_code: '', serial_number: '', acquired_at: '', acquisition_cost: '', location_id: '', custodian_name: '', condition: 'Belum diverifikasi', status: 'available', notes: '' };
-  if (kind === 'catalog') return { item_code: '', name: '', kind: 'consumable', unit_of_measure: 'pcs', minimum_stock: '0', brand: '', model: '', specification: '', status: 'active', category_id: '' };
-  if (kind === 'procurement') return { unit_id: '', supplier_id: '', document_number: '', document_kind: 'invoice', status: 'received', document_date: '', received_at: today(), total_amount: '', notes: '', description: '', item_id: '', quantity_ordered: '1', quantity_received: '1', unit_cost: '' };
-  if (kind === 'loan') return { unit_id: '', asset_id: '', borrower_name: '', purpose: '', use_location: '', borrowed_at: today(), due_at: '', notes: '' };
-  if (kind === 'movement') return { unit_id: '', item_id: '', movement_kind: 'receipt', quantity: '', occurred_at: new Date().toISOString().slice(0,16), note: '' };
-  if (kind === 'stocktake') return { unit_id: '', title: '', counted_at: today(), notes: '' };
-  if (kind === 'countline') return { session_id: '', item_id: '', location_id: '', system_quantity: '0', counted_quantity: '', note: '' };
-  return { unit_id: '', asset_id: '', serviced_at: today(), maintenance_type: '', cost: '0', technician: '', notes: '' };
-};
 
 export default function HomePage() {
   const supabase = useMemo(() => createClient(), []);
-  const [user, setUser] = useState<User | null>(null), [role, setRole] = useState<Role | null>(null), [profileName, setProfileName] = useState('');
-  const [authMode, setAuthMode] = useState<'login'|'signup'>('login'), [signupName, setSignupName] = useState(''), [publicMode, setPublicMode] = useState(false);
-  const [page, setPage] = useState<Page>('Dashboard'), [mobileMenu, setMobileMenu] = useState(false), [unitFilter, setUnitFilter] = useState('all'), [query, setQuery] = useState('');
-  const [units, setUnits] = useState<Unit[]>([]), [assignedUnitIds, setAssignedUnitIds] = useState<string[]>([]), [assets, setAssets] = useState<Asset[]>([]), [catalog, setCatalog] = useState<Catalog[]>([]), [loans, setLoans] = useState<Loan[]>([]), [procurements, setProcurements] = useState<Procurement[]>([]), [movements, setMovements] = useState<Movement[]>([]), [stocktakes, setStocktakes] = useState<Session[]>([]), [countLines, setCountLines] = useState<CountLine[]>([]), [maintenance, setMaintenance] = useState<Maintenance[]>([]), [managed, setManaged] = useState<Managed[]>([]), [unitAccess, setUnitAccess] = useState<Record<string,string[]>>({}), [locations, setLocations] = useState<Row[]>([]), [suppliers, setSuppliers] = useState<Row[]>([]);
-  const [summary, setSummary] = useState<Row[]>([]), [loading, setLoading] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
-  const [formKind, setFormKind] = useState<FormKind | null>(null), [formData, setFormData] = useState<Row>({}), [editId, setEditId] = useState<string | null>(null), [saving, setSaving] = useState(false);
-  const [selectedQr, setSelectedQr] = useState<string[]>([]);
+  const [user, setUser] = useState<User | null>(null);
+  const [role, setRole] = useState<AppRole | null>(null);
+  const [profileName, setProfileName] = useState('');
+  const [publicMode, setPublicMode] = useState(false);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true); setError('');
-    const [unitRes, firstAssets, nextAssets, catRes, loanRes, procRes, moveRes, countRes, countLineRes, maintRes, locRes, suppRes, sumRes] = await Promise.all([
-      supabase.from('units').select('id,code,name').order('code'),
-      supabase.from('assets').select('id,unit_id,item_id,asset_code,serial_number,acquired_at,acquisition_cost,location_id,custodian_name,condition,status,notes,units(code,name),item_catalog(name,item_code),locations(name)').order('asset_code').range(0,999),
-      supabase.from('assets').select('id,unit_id,item_id,asset_code,serial_number,acquired_at,acquisition_cost,location_id,custodian_name,condition,status,notes,units(code,name),item_catalog(name,item_code),locations(name)').order('asset_code').range(1000,1999),
-      supabase.from('item_catalog').select('id,item_code,name,kind,unit_of_measure,minimum_stock,brand,model,specification,status,category_id').order('name'),
-      supabase.from('asset_loans').select('id,unit_id,asset_id,borrower_name,purpose,use_location,borrowed_at,due_at,returned_at,return_condition,notes,assets(asset_code,item_catalog(name)),units(code)').order('borrowed_at',{ascending:false}),
-      supabase.from('procurement_documents').select('id,unit_id,supplier_id,document_number,document_kind,status,document_date,received_at,total_amount,notes,units(code),suppliers(name),procurement_lines(id,description,quantity_ordered,quantity_received,unit_cost,item_id)').order('document_date',{ascending:false,nullsFirst:false}),
-      supabase.from('stock_movements').select('id,unit_id,item_id,location_id,movement_kind,quantity_delta,occurred_at,note,item_catalog(name,item_code,unit_of_measure),units(code)').order('occurred_at',{ascending:false}),
-      supabase.from('stocktake_sessions').select('id,unit_id,title,counted_at,status,notes,units(code)').order('counted_at',{ascending:false}),
-      supabase.from('stocktake_lines').select('id,unit_id,session_id,item_id,location_id,system_quantity,counted_quantity,note,item_catalog(name,item_code,unit_of_measure),locations(name),stocktake_sessions(title,counted_at,units(code))').order('created_at',{ascending:false}),
-      supabase.from('asset_maintenance').select('id,unit_id,asset_id,serviced_at,maintenance_type,cost,technician,notes,assets(asset_code,item_catalog(name)),units(code)').order('serviced_at',{ascending:false}),
-      supabase.from('locations').select('id,unit_id,code,name,is_active').order('code'),
-      supabase.from('suppliers').select('id,name,phone,email,is_active').order('name'),
-      supabase.from('public_dashboard_summary').select('*').order('unit_code'),
-    ]);
-    const failures = [unitRes,firstAssets,nextAssets,catRes,loanRes,procRes,moveRes,countRes,countLineRes,maintRes,locRes,suppRes,sumRes].filter(r => r.error);
-    if (failures.length) setError('Sebagian data gagal dimuat karena akses atau koneksi database. Periksa hak unit dan coba muat ulang.');
-    const unitData = (unitRes.data ?? []) as Unit[]; setUnits(unitData);
-    if (user && (role === 'user' || role === 'operator')) { const { data: access } = await supabase.from('user_unit_access').select('unit_id').eq('user_id', user.id); setAssignedUnitIds((access ?? []).map((x: {unit_id:string}) => x.unit_id)); }
-    else setAssignedUnitIds(unitData.map(u => u.id));
-    setAssets([...(firstAssets.data ?? []), ...(nextAssets.data ?? [])] as unknown as Asset[]); setCatalog((catRes.data ?? []) as Catalog[]); setLoans((loanRes.data ?? []) as unknown as Loan[]); setProcurements((procRes.data ?? []) as unknown as Procurement[]); setMovements((moveRes.data ?? []) as unknown as Movement[]); setStocktakes((countRes.data ?? []) as unknown as Session[]); setCountLines((countLineRes.data ?? []) as unknown as CountLine[]); setMaintenance((maintRes.data ?? []) as unknown as Maintenance[]); setLocations(locRes.data ?? []); setSuppliers(suppRes.data ?? []); setSummary(sumRes.data ?? []);
-    if (user && role === 'super_admin') { const { data } = await supabase.from('profiles').select('id,email,full_name,role,is_active').order('email'); setManaged((data ?? []) as Managed[]); const {data:access}=await supabase.from('user_unit_access').select('user_id,unit_id'); const map:Record<string,string[]>={}; for(const row of access??[]) (map[row.user_id]??=[]).push(row.unit_id); setUnitAccess(map); }
-    setLoading(false);
-  }, [supabase,user,role]);
+  const [page, setPage] = useState<PageId>('Dashboard');
+  const [mobileMenu, setMobileMenu] = useState(false);
+  const [unitFilter, setUnitFilter] = useState('all');
+  const [query, setQuery] = useState('');
+
+  const [units, setUnits] = useState<Unit[]>([]);
+  const [assignedUnitIds, setAssignedUnitIds] = useState<string[]>([]);
+  const [assets, setAssets] = useState<Asset[]>([]);
+  const [transfers, setTransfers] = useState<AssetTransfer[]>([]);
+  const [catalog, setCatalog] = useState<CatalogItem[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [locations, setLocations] = useState<Location[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [loans, setLoans] = useState<Loan[]>([]);
+  const [procurements, setProcurements] = useState<Procurement[]>([]);
+  const [movements, setMovements] = useState<StockMovement[]>([]);
+  const [stockBalances, setStockBalances] = useState<StockBalance[]>([]);
+  const [stocktakes, setStocktakes] = useState<StocktakeSession[]>([]);
+  const [stocktakeLines, setStocktakeLines] = useState<StocktakeLine[]>([]);
+  const [stocktakeAssetLines, setStocktakeAssetLines] = useState<StocktakeAssetLine[]>([]);
+  const [maintenance, setMaintenance] = useState<MaintenanceTicket[]>([]);
+  const [disposals, setDisposals] = useState<AssetDisposal[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [notificationLogs, setNotificationLogs] = useState<NotificationLog[]>([]);
+  const [managed, setManaged] = useState<ManagedProfile[]>([]);
+  const [unitAccess, setUnitAccess] = useState<Record<string, string[]>>({});
+  const [summary, setSummary] = useState<SummaryRow[]>([]);
+
+  const [selectedQr, setSelectedQr] = useState<string[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [needsMigration, setNeedsMigration] = useState(false);
+
+  const effRole = normalizeRole(role);
+  const isSuperAdmin = effRole === 'super_admin';
+  const canOperate = isSuperAdmin || effRole === 'pj_unit';
+  const canStaff = canOperate || effRole === 'staff';
 
   const loadSession = useCallback(async (current: User | null) => {
-    setUser(current); setRole(null); setProfileName('');
+    setUser(current);
+    setRole(null);
+    setProfileName('');
     if (!current) return;
-    const { data, error: pError } = await supabase.from('profiles').select('role,full_name,is_active').eq('id',current.id).maybeSingle();
-    if (pError || !data?.is_active) { setError('Profil tidak aktif atau tidak dapat dibaca.'); return; }
-    setRole(data.role as Role); setProfileName(data.full_name || current.email || '');
+    const { data, error: pError } = await supabase
+      .from('profiles')
+      .select('role,full_name,is_active')
+      .eq('id', current.id)
+      .maybeSingle();
+    if (pError || !data?.is_active) {
+      setError('Profil tidak aktif atau tidak dapat dibaca.');
+      return;
+    }
+    setRole(data.role as AppRole);
+    setProfileName(data.full_name || current.email || '');
   }, [supabase]);
-  useEffect(() => { void supabase.auth.getSession().then(({data}) => loadSession(data.session?.user ?? null)); const {data:{subscription}} = supabase.auth.onAuthStateChange((_e,session) => { window.setTimeout(() => void loadSession(session?.user ?? null),0); }); return () => subscription.unsubscribe(); }, [supabase,loadSession]);
-  useEffect(() => { void loadAll(); }, [loadAll]);
 
-  const isStaff = !!role && role !== 'guest' && role !== 'global_viewer';
-  const isAdmin = role === 'super_admin' || role === 'admin';
-  const availableUnits = role === 'user' || role === 'operator' ? units.filter(u => assignedUnitIds.includes(u.id)) : units;
-  const activeUnitIds = unitFilter === 'all' ? null : [unitFilter];
-  const belongs = (unitId: string) => assignedUnitIds.includes(unitId) && (!activeUnitIds || activeUnitIds.includes(unitId));
-  const visibleAssets = useMemo(() => assets.filter(a => belongs(a.unit_id) && `${a.asset_code} ${a.item_catalog?.name ?? ''} ${a.serial_number ?? ''} ${a.custodian_name ?? ''}`.toLowerCase().includes(query.toLowerCase())), [assets,unitFilter,query,assignedUnitIds]);
-  const visibleCatalog = useMemo(() => catalog.filter(c => c.kind === (page === 'Barang Habis Pakai' ? 'consumable' : 'asset') && `${c.item_code} ${c.name} ${c.brand ?? ''}`.toLowerCase().includes(query.toLowerCase())), [catalog,page,query]);
-  const visibleSummary = role === 'user' || role === 'operator' ? summary.filter(s => units.some(u => u.code === s.unit_code && assignedUnitIds.includes(u.id))) : summary;
-  const totalValue = visibleSummary.reduce((s,r)=>s+Number(r.acquisition_value||0),0), totalAssets = visibleSummary.reduce((s,r)=>s+Number(r.total_assets||0),0), totalLoaned = visibleSummary.reduce((s,r)=>s+Number(r.loaned_assets||0),0);
-  const stockTotals = useMemo(() => { const m = new Map<string,number>(); for (const x of movements) m.set(`${x.unit_id}:${x.item_id}`,(m.get(`${x.unit_id}:${x.item_id}`)??0)+Number(x.quantity_delta)); return m; },[movements]);
-  const filteredLoans = loans.filter(l => belongs(l.unit_id) && (!query || `${l.borrower_name} ${l.assets?.asset_code ?? ''}`.toLowerCase().includes(query.toLowerCase())));
-  const filteredProc = procurements.filter(p => belongs(p.unit_id) && (!query || `${p.document_number ?? ''} ${p.suppliers?.name ?? ''}`.toLowerCase().includes(query.toLowerCase())));
-  const unitChartData = useMemo(() => ({ labels: visibleSummary.map(r=>r.unit_code), datasets:[{label:'Aset tetap',data:visibleSummary.map(r=>Number(r.total_assets||0)),backgroundColor:'#5969e8',borderRadius:7},{label:'Dipinjam',data:visibleSummary.map(r=>Number(r.loaned_assets||0)),backgroundColor:'#f0a54a',borderRadius:7}] }),[visibleSummary]);
-  const statusChartData = useMemo(() => { const keys=['available','loaned','in_repair','retired','disposed','lost']; const labels=['Tersedia','Dipinjam','Perawatan','Pensiun','Dihapus','Hilang']; const colors=['#47b881','#efaa4e','#7886ed','#a4aec0','#d27782','#c35a5a']; return {labels,datasets:[{data:keys.map(k=>assets.filter(a=>a.status===k).length),backgroundColor:colors,borderWidth:0,hoverOffset:5}]}; },[assets]);
-  const monthlyChartData = useMemo(() => { const now=new Date(); const months=Array.from({length:6},(_,i)=>new Date(now.getFullYear(),now.getMonth()-5+i,1)); const labels=months.map(d=>new Intl.DateTimeFormat('id-ID',{month:'short'}).format(d)); const keys=months.map(d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`); const vals=keys.map(k=>procurements.filter(p=>p.document_date?.slice(0,7)===k&&belongs(p.unit_id)).reduce((sum,p)=>sum+Number(p.total_amount||0),0)); return {labels,datasets:[{label:'Nilai pengadaan',data:vals,borderColor:'#5969e8',backgroundColor:'rgba(89,105,232,.14)',fill:true,tension:.35,pointRadius:3}]}; },[procurements,assignedUnitIds,unitFilter]);
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    let upgradeMissing = false;
 
-  async function signOut() { const {error:e} = await supabase.auth.signOut(); if(e) setError(e.message); else { setUser(null); setRole(null); setProfileName(''); setPage('Dashboard'); setNotice('Anda sudah keluar.'); } }
-  function openForm(kind: FormKind, row?: Row) { setFormKind(kind); setEditId(row?.id ?? null); setFormData(row ? { ...row, unit_id: row.unit_id ?? '', item_id: row.item_id ?? row.procurement_lines?.[0]?.item_id ?? '', asset_id: row.asset_id ?? '', category_id: row.category_id ?? '', location_id: row.location_id ?? '', supplier_id: row.supplier_id ?? '', acquired_at: row.acquired_at ?? '', acquisition_cost: row.acquisition_cost ?? '', borrowed_at: row.borrowed_at?.slice(0,10) ?? today(), due_at: row.due_at?.slice(0,10) ?? '', quantity: row.movement_kind==='adjustment' ? String(row.quantity_delta ?? 0) : String(Math.abs(Number(row.quantity_delta ?? 0))), occurred_at: row.occurred_at?.slice(0,16) ?? new Date().toISOString().slice(0,16), document_date: row.document_date ?? '', received_at: row.received_at ?? '', serviced_at: row.serviced_at ?? '', description: row.procurement_lines?.[0]?.description ?? '', quantity_ordered: String(row.procurement_lines?.[0]?.quantity_ordered ?? '1'), quantity_received: String(row.procurement_lines?.[0]?.quantity_received ?? '1'), unit_cost: String(row.procurement_lines?.[0]?.unit_cost ?? ''), notes: row.notes ?? '' } : emptyForm(kind)); }
-  function closeForm() { setFormKind(null); setEditId(null); setFormData({}); }
-  const setField = (name: string, value: string) => setFormData((f: Row) => ({...f,[name]:value}));
+    const [
+      unitRes,
+      sumRes,
+    ] = await Promise.all([
+      supabase.from('units').select('id,code,name').order('code'),
+      supabase.from('public_dashboard_summary').select('*').order('unit_code'),
+    ]);
 
-  async function saveForm(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault(); if (!formKind) return; setSaving(true); setError('');
-    const f = formData; let error: any = null;
-    const num = (v: any) => v === '' || v == null ? null : Number(v);
-    if (formKind === 'asset') {
-      const payload = { unit_id:f.unit_id,item_id:f.item_id,asset_code:f.asset_code.trim(),serial_number:f.serial_number||null,acquired_at:f.acquired_at||null,acquisition_cost:num(f.acquisition_cost),location_id:f.location_id||null,custodian_name:f.custodian_name||null,condition:f.condition,status:f.status,notes:f.notes||null };
-      ({error} = editId ? await supabase.from('assets').update(payload).eq('id',editId) : await supabase.from('assets').insert(payload));
-    } else if (formKind === 'catalog') {
-      const payload = { item_code:f.item_code.trim(),name:f.name.trim(),kind:f.kind,unit_of_measure:f.unit_of_measure||'pcs',minimum_stock:num(f.minimum_stock)??0,brand:f.brand||null,model:f.model||null,specification:f.specification||null,status:f.status||'active',category_id:f.category_id||null };
-      ({error} = editId ? await supabase.from('item_catalog').update(payload).eq('id',editId) : await supabase.from('item_catalog').insert(payload));
-    } else if (formKind === 'procurement') {
-      const total = Number(f.total_amount || Number(f.quantity_received||0)*Number(f.unit_cost||0));
-      if (editId) {
-        ({error} = await supabase.from('procurement_documents').update({unit_id:f.unit_id,supplier_id:f.supplier_id||null,document_number:f.document_number||null,document_kind:f.document_kind,status:f.status,document_date:f.document_date||null,received_at:f.received_at||null,total_amount:total,notes:f.notes||null}).eq('id',editId));
-        if (!error) { const oldLine=f.procurement_lines?.[0]; const linePayload={unit_id:f.unit_id,item_id:f.item_id||null,description:String(f.description||'').trim(),quantity_ordered:Number(f.quantity_ordered||0),quantity_received:Number(f.quantity_received||0),unit_cost:Number(f.unit_cost||0)}; if(oldLine?.id) ({error}=await supabase.from('procurement_lines').update(linePayload).eq('id',oldLine.id)); else if(linePayload.description) ({error}=await supabase.from('procurement_lines').insert({...linePayload,document_id:editId})); }
-      } else {
-        const {data:doc,error:docErr} = await supabase.from('procurement_documents').insert({unit_id:f.unit_id,supplier_id:f.supplier_id||null,document_number:f.document_number||null,document_kind:f.document_kind,status:f.status,document_date:f.document_date||null,received_at:f.received_at||null,total_amount:total,notes:f.notes||null}).select('id').single();
-        error = docErr;
-        if (!docErr && doc) { const {error:lineErr} = await supabase.from('procurement_lines').insert({unit_id:f.unit_id,document_id:doc.id,item_id:f.item_id||null,description:f.description.trim(),quantity_ordered:Number(f.quantity_ordered),quantity_received:Number(f.quantity_received),unit_cost:Number(f.unit_cost)}); if(lineErr){ await supabase.from('procurement_documents').delete().eq('id',doc.id); error=lineErr; } }
-      }
-    } else if (formKind === 'loan') {
-      if (editId) {
-        ({error} = await supabase.from('asset_loans').update({borrower_name:f.borrower_name.trim(),purpose:f.purpose||null,use_location:f.use_location||null,borrowed_at:new Date(`${f.borrowed_at}T09:00:00+07:00`).toISOString(),due_at:f.due_at?new Date(`${f.due_at}T23:59:00+07:00`).toISOString():null,notes:f.notes||null}).eq('id',editId));
-      } else {
-        const {data:asset,error:assetErr}=await supabase.from('assets').select('status').eq('id',f.asset_id).single(); error=assetErr;
-        if (!assetErr && asset?.status !== 'available') error = {message:'Aset tidak tersedia untuk dipinjam.'};
-        if (!error) { const {data:loan,error:loanErr}=await supabase.from('asset_loans').insert({unit_id:f.unit_id,asset_id:f.asset_id,borrower_name:f.borrower_name.trim(),purpose:f.purpose||null,use_location:f.use_location||null,borrowed_at:new Date(`${f.borrowed_at}T09:00:00+07:00`).toISOString(),due_at:f.due_at?new Date(`${f.due_at}T23:59:00+07:00`).toISOString():null,notes:f.notes||null}).select('id').single(); error=loanErr; if(!loanErr){const{error:updateErr}=await supabase.from('assets').update({status:'loaned'}).eq('id',f.asset_id);if(updateErr){await supabase.from('asset_loans').delete().eq('id',loan.id);error=updateErr;}} }
-      }
-    } else if (formKind === 'movement') {
-      const q = Number(f.quantity); const delta = f.movement_kind === 'issue' ? -Math.abs(q) : f.movement_kind === 'adjustment' ? q : Math.abs(q);
-      const oldMovement=editId?movements.find(m=>m.id===editId):null; const availableAfterEdit=(stockTotals.get(`${f.unit_id}:${f.item_id}`)??0)-Number(oldMovement?.quantity_delta??0);
-      const payload={unit_id:f.unit_id,item_id:f.item_id,location_id:f.location_id||null,movement_kind:f.movement_kind,quantity_delta:delta,occurred_at:new Date(f.occurred_at).toISOString(),note:f.note||null};
-      if (delta < 0 && availableAfterEdit < Math.abs(delta)) error = {message:'Saldo tidak cukup untuk pengeluaran.'};
-      else ({error} = editId ? await supabase.from('stock_movements').update(payload).eq('id',editId) : await supabase.from('stock_movements').insert(payload));
-    } else if (formKind === 'stocktake') {
-      const payload={unit_id:f.unit_id,title:f.title.trim(),counted_at:f.counted_at,status:f.status||'draft',notes:f.notes||null};
-      ({error} = editId ? await supabase.from('stocktake_sessions').update(payload).eq('id',editId) : await supabase.from('stocktake_sessions').insert(payload));
-    } else if (formKind === 'countline') {
-      const payload={unit_id:f.unit_id,session_id:f.session_id,item_id:f.item_id,location_id:f.location_id||null,system_quantity:Number(f.system_quantity||0),counted_quantity:Number(f.counted_quantity),note:f.note||null};
-      ({error} = editId ? await supabase.from('stocktake_lines').update(payload).eq('id',editId) : await supabase.from('stocktake_lines').insert(payload));
-    } else if (formKind === 'maintenance') {
-      const payload = {unit_id:f.unit_id,asset_id:f.asset_id,serviced_at:f.serviced_at,maintenance_type:f.maintenance_type.trim(),cost:Number(f.cost||0),technician:f.technician||null,notes:f.notes||null};
-      ({error} = editId ? await supabase.from('asset_maintenance').update(payload).eq('id',editId) : await supabase.from('asset_maintenance').insert(payload));
+    const unitData = (unitRes.data ?? []) as Unit[];
+    setUnits(unitData);
+    setSummary((sumRes.data ?? []) as SummaryRow[]);
+
+    if (!user) {
+      setLoading(false);
+      return;
     }
-    if (error) setError(error.message ?? 'Perubahan tidak dapat disimpan.'); else { closeForm(); setNotice('Perubahan tersimpan ke Supabase.'); await loadAll(); }
-    setSaving(false);
+
+    // Determine assigned units
+    if (role && (normalizeRole(role) === 'pj_unit' || normalizeRole(role) === 'staff') && role !== 'admin') {
+      const { data: access } = await supabase.from('user_unit_access').select('unit_id').eq('user_id', user.id);
+      setAssignedUnitIds((access ?? []).map((x: { unit_id: string }) => x.unit_id));
+    } else {
+      setAssignedUnitIds(unitData.map((u) => u.id));
+    }
+
+    // Paginated fetches eliminate the 1,000-row / 2,000-row silent truncation bug!
+    const [
+      assetsRes,
+      catRes,
+      cgRes,
+      locRes,
+      supRes,
+      loanRes,
+      procRes,
+      moveRes,
+      balRes,
+      stRes,
+      stLineRes,
+      stAssetRes,
+      maintRes,
+      dispRes,
+      tfRes,
+      auditRes,
+      notifRes,
+    ] = await Promise.all([
+      fetchAllRows<Asset>((from, to) =>
+        supabase
+          .from('assets')
+          .select('id,unit_id,item_id,procurement_line_id,asset_code,serial_number,acquired_at,acquisition_cost,location_id,custodian_name,is_loanable,condition,status,notes,units(code,name),item_catalog(name,item_code,brand,model),locations(name,code)')
+          .order('asset_code')
+          .range(from, to),
+      ),
+      fetchAllRows<CatalogItem>((from, to) =>
+        supabase
+          .from('item_catalog')
+          .select('id,item_code,name,kind,unit_of_measure,minimum_stock,brand,model,specification,status,category_id,requested_unit_id,item_categories(name)')
+          .order('name')
+          .range(from, to),
+      ),
+      supabase.from('item_categories').select('id,code,name,kind,is_active').order('name'),
+      supabase.from('locations').select('id,unit_id,code,name,parent_location_id,is_active,units(code)').order('code'),
+      supabase.from('suppliers').select('id,name,phone,email,tax_id,notes,is_active').order('name'),
+      fetchAllRows<Loan>((from, to) =>
+        supabase
+          .from('asset_loans')
+          .select('id,unit_id,asset_id,borrower_name,borrower_user_id,borrower_phone,lender_pj_id,purpose,use_location,use_locations,borrowed_at,due_at,returned_at,initial_condition,return_condition,status,requested_return_at,requested_return_condition,verified_at,verified_by,verified_condition,reject_reason,return_notes,overdue_milestone,user_sla_status,pj_sla_seconds,pj_sla_category,notes,assets(asset_code,is_loanable,item_catalog(name)),units(code)')
+          .order('borrowed_at', { ascending: false })
+          .range(from, to),
+      ),
+      fetchAllRows<Procurement>((from, to) =>
+        supabase
+          .from('procurement_documents')
+          .select('id,unit_id,supplier_id,document_number,document_kind,status,budget_year,budget_month,document_date,received_at,total_amount,attachment_path,notes,units(code),suppliers(name),procurement_lines(id,unit_id,description,quantity_ordered,quantity_received,unit_cost,item_id,proposed_item_name,location_id,is_loanable,asset_code_prefix,item_catalog(name,item_code,kind))')
+          .order('document_date', { ascending: false, nullsFirst: false })
+          .range(from, to),
+      ),
+      fetchAllRows<StockMovement>((from, to) =>
+        supabase
+          .from('stock_movements')
+          .select('id,unit_id,item_id,location_id,movement_kind,quantity_delta,occurred_at,budget_year,budget_month,reference_type,reference_id,note,item_catalog(name,item_code,unit_of_measure),units(code),locations(name)')
+          .order('occurred_at', { ascending: false })
+          .range(from, to),
+      ),
+      supabase.from('stock_balances').select('unit_id,item_id,location_id,balance,movement_count,last_movement_at'),
+      supabase.from('stocktake_sessions').select('id,unit_id,title,counted_at,status,notes,submitted_at,approved_at,units(code)').order('counted_at', { ascending: false }),
+      supabase.from('stocktake_lines').select('id,unit_id,session_id,item_id,location_id,system_quantity,counted_quantity,note,item_catalog(name,item_code,unit_of_measure),locations(name),stocktake_sessions(title,counted_at,units(code))').order('created_at', { ascending: false }),
+      supabase.from('stocktake_asset_lines').select('id,unit_id,session_id,asset_id,expected_location_id,found_location_id,system_condition,counted_condition,check_status,checked_at,note,assets(asset_code,item_catalog(name)),expected_loc:locations!stocktake_asset_lines_expected_location_id_fkey(name),found_loc:locations!stocktake_asset_lines_found_location_id_fkey(name)'),
+      supabase.from('asset_maintenance').select('id,unit_id,asset_id,serviced_at,maintenance_type,status,outcome,source_loan_id,estimated_cost,cost,technician,before_condition,after_condition,completed_at,photo_path,notes,assets(asset_code,status,item_catalog(name)),units(code)').order('serviced_at', { ascending: false }),
+      supabase.from('asset_disposals').select('id,unit_id,asset_id,disposed_at,reason,method,book_value,notes,status,rejection_reason,attachment_path,approved_at,assets(asset_code,acquisition_cost,item_catalog(name)),units(code)').order('disposed_at', { ascending: false }),
+      supabase.from('asset_transfers').select('id,asset_id,from_unit_id,to_unit_id,from_location_id,to_location_id,from_custodian,to_custodian,from_is_loanable,to_is_loanable,reason,transferred_at,assets(asset_code,item_catalog(name)),from_unit:units!asset_transfers_from_unit_id_fkey(code),to_unit:units!asset_transfers_to_unit_id_fkey(code),from_loc:locations!asset_transfers_from_location_id_fkey(name),to_loc:locations!asset_transfers_to_location_id_fkey(name)').order('transferred_at', { ascending: false }),
+      supabase.from('audit_logs').select('id,unit_id,actor_id,action,entity_type,entity_id,before_data,after_data,created_at,units(code)').order('created_at', { ascending: false }).limit(200),
+      supabase.from('notification_logs').select('*').order('created_at', { ascending: false }).limit(150),
+    ]);
+
+    // Check graceful fallback if migration 005/006 hasn't been run on connected Supabase DB
+    if (
+      isSchemaUpgradeMissingError(assetsRes.error) ||
+      isSchemaUpgradeMissingError(balRes.error) ||
+      isSchemaUpgradeMissingError(loanRes.error) ||
+      isSchemaUpgradeMissingError(tfRes.error)
+    ) {
+      upgradeMissing = true;
+    }
+
+    if (assetsRes.error && isSchemaUpgradeMissingError(assetsRes.error)) {
+      const legacyAssets = await fetchAllRows<Asset>((from, to) =>
+        supabase
+          .from('assets')
+          .select('id,unit_id,item_id,asset_code,serial_number,acquired_at,acquisition_cost,location_id,custodian_name,condition,status,notes,units(code,name),item_catalog(name,item_code),locations(name)')
+          .order('asset_code')
+          .range(from, to),
+      );
+      setAssets(legacyAssets.data);
+    } else {
+      setAssets(assetsRes.data);
+    }
+
+    if (loanRes.error && isSchemaUpgradeMissingError(loanRes.error)) {
+      const legacyLoans = await fetchAllRows<Loan>((from, to) =>
+        supabase
+          .from('asset_loans')
+          .select('id,unit_id,asset_id,borrower_name,purpose,use_location,borrowed_at,due_at,returned_at,return_condition,notes,assets(asset_code,item_catalog(name)),units(code)')
+          .order('borrowed_at', { ascending: false })
+          .range(from, to),
+      );
+      setLoans(legacyLoans.data);
+    } else {
+      setLoans(loanRes.data);
+    }
+
+    if (procRes.error && isSchemaUpgradeMissingError(procRes.error)) {
+      const legacyProc = await fetchAllRows<Procurement>((from, to) =>
+        supabase
+          .from('procurement_documents')
+          .select('id,unit_id,supplier_id,document_number,document_kind,status,document_date,received_at,total_amount,notes,units(code),suppliers(name),procurement_lines(id,description,quantity_ordered,quantity_received,unit_cost,item_id)')
+          .order('document_date', { ascending: false, nullsFirst: false })
+          .range(from, to),
+      );
+      setProcurements(legacyProc.data);
+    } else {
+      setProcurements(procRes.data);
+    }
+
+    if (maintRes.error && isSchemaUpgradeMissingError(maintRes.error)) {
+      const legacyMaint = await supabase
+        .from('asset_maintenance')
+        .select('id,unit_id,asset_id,serviced_at,maintenance_type,cost,technician,notes,assets(asset_code,item_catalog(name)),units(code)')
+        .order('serviced_at', { ascending: false });
+      setMaintenance((legacyMaint.data ?? []) as unknown as MaintenanceTicket[]);
+    } else {
+      setMaintenance((maintRes.data ?? []) as unknown as MaintenanceTicket[]);
+    }
+
+    setCatalog(catRes.data);
+    setCategories((cgRes.data ?? []) as Category[]);
+    setLocations((locRes.data ?? []) as unknown as Location[]);
+    setSuppliers((supRes.data ?? []) as Supplier[]);
+    setMovements(moveRes.data);
+
+    // If SQL view stock_balances doesn't exist yet, fall back cleanly to paginated movements summation
+    if (balRes.error) {
+      const map = new Map<string, StockBalance>();
+      for (const m of moveRes.data) {
+        const key = `${m.unit_id}:${m.item_id}:${m.location_id ?? ''}`;
+        const prev = map.get(key);
+        map.set(key, {
+          unit_id: m.unit_id,
+          item_id: m.item_id,
+          location_id: m.location_id ?? null,
+          balance: (prev?.balance ?? 0) + Number(m.quantity_delta || 0),
+        });
+      }
+      setStockBalances(Array.from(map.values()));
+    } else {
+      setStockBalances((balRes.data ?? []) as StockBalance[]);
+    }
+
+    setStocktakes((stRes.data ?? []) as unknown as StocktakeSession[]);
+    setStocktakeLines((stLineRes.data ?? []) as unknown as StocktakeLine[]);
+    setStocktakeAssetLines((stAssetRes.data ?? []) as unknown as StocktakeAssetLine[]);
+    setDisposals((dispRes.data ?? []) as unknown as AssetDisposal[]);
+    setTransfers((tfRes.data ?? []) as unknown as AssetTransfer[]);
+    setAuditLogs((auditRes.data ?? []) as unknown as AuditLog[]);
+    setNotificationLogs((notifRes.data ?? []) as NotificationLog[]);
+
+    if (role === 'super_admin') {
+      const { data: pData, error: pErr } = await supabase
+        .from('profiles')
+        .select('id,email,full_name,phone,role,is_active')
+        .order('email');
+      if (pErr && isSchemaUpgradeMissingError(pErr)) {
+        const { data: legacyP } = await supabase.from('profiles').select('id,email,full_name,role,is_active').order('email');
+        setManaged((legacyP ?? []) as ManagedProfile[]);
+      } else {
+        setManaged((pData ?? []) as ManagedProfile[]);
+      }
+      const { data: access } = await supabase.from('user_unit_access').select('user_id,unit_id');
+      const map: Record<string, string[]> = {};
+      for (const row of access ?? []) (map[row.user_id] ??= []).push(row.unit_id);
+      setUnitAccess(map);
+    }
+
+    setNeedsMigration(upgradeMissing);
+    setLoading(false);
+  }, [supabase, user, role]);
+
+  useEffect(() => {
+    void supabase.auth.getSession().then(({ data }) => loadSession(data.session?.user ?? null));
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_e, session) => {
+      window.setTimeout(() => void loadSession(session?.user ?? null), 0);
+    });
+    return () => subscription.unsubscribe();
+  }, [supabase, loadSession]);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  async function signOut() {
+    const { error: e } = await supabase.auth.signOut();
+    if (e) setError(e.message);
+    else {
+      setUser(null);
+      setRole(null);
+      setProfileName('');
+      setPage('Dashboard');
+      setNotice('Anda sudah keluar.');
+    }
   }
 
-  async function deleteRow(table: string, id: string) { if (!window.confirm('Hapus data ini? Penghapusan bisa ditolak jika masih direferensikan data lain.')) return; const {error:e} = await supabase.from(table).delete().eq('id',id); if(e) setError(e.message); else { setNotice('Data berhasil dihapus.'); await loadAll(); } }
-  async function deleteLoan(l: Loan) {
-    if (!window.confirm(l.returned_at ? 'Hapus riwayat pinjaman ini secara permanen?' : 'Hapus pinjaman aktif ini? Aset yang berstatus Dipinjam akan dikembalikan menjadi Tersedia.')) return;
-    let priorStatus: string | null = null;
-    if (!l.returned_at) {
-      const {data:asset,error:readError}=await supabase.from('assets').select('status').eq('id',l.asset_id).single();
-      if (readError) { setError(readError.message); return; }
-      priorStatus=asset?.status ?? null;
-      if (priorStatus==='loaned') { const {error:statusError}=await supabase.from('assets').update({status:'available'}).eq('id',l.asset_id); if(statusError){setError(statusError.message);return;} }
-    }
-    const {error:e}=await supabase.from('asset_loans').delete().eq('id',l.id);
-    if (e) { if (!l.returned_at && priorStatus==='loaned') await supabase.from('assets').update({status:'loaned'}).eq('id',l.asset_id); setError(e.message); return; }
-    await loadAll(); setNotice('Riwayat pinjaman dihapus.');
+  const availableUnits = useMemo(
+    () => (role === 'user' || role === 'operator' || role === 'pj_unit' || role === 'staff')
+      ? units.filter((u) => assignedUnitIds.includes(u.id))
+      : units,
+    [role, units, assignedUnitIds],
+  );
+
+  const belongs = useCallback(
+    (unitId: string) => assignedUnitIds.includes(unitId) && (unitFilter === 'all' || unitFilter === unitId),
+    [assignedUnitIds, unitFilter],
+  );
+
+  const q = query.trim().toLowerCase();
+  const filteredAssets = useMemo(
+    () => assets.filter((a) => belongs(a.unit_id) && (!q || `${a.asset_code} ${a.item_catalog?.name ?? ''} ${a.serial_number ?? ''} ${a.custodian_name ?? ''} ${a.locations?.name ?? ''}`.toLowerCase().includes(q))),
+    [assets, belongs, q],
+  );
+  const filteredLoans = useMemo(
+    () => loans.filter((l) => belongs(l.unit_id) && (!q || `${l.borrower_name} ${l.assets?.asset_code ?? ''} ${l.assets?.item_catalog?.name ?? ''} ${l.purpose ?? ''}`.toLowerCase().includes(q))),
+    [loans, belongs, q],
+  );
+  const filteredProc = useMemo(
+    () => procurements.filter((p) => belongs(p.unit_id) && (!q || `${p.document_number ?? ''} ${p.suppliers?.name ?? ''}`.toLowerCase().includes(q))),
+    [procurements, belongs, q],
+  );
+  const filteredMovements = useMemo(
+    () => movements.filter((m) => belongs(m.unit_id) && (!q || `${m.item_catalog?.name ?? ''} ${m.note ?? ''} ${m.movement_kind}`.toLowerCase().includes(q))),
+    [movements, belongs, q],
+  );
+  const filteredMaintenance = useMemo(
+    () => maintenance.filter((m) => belongs(m.unit_id) && (!q || `${m.assets?.asset_code ?? ''} ${m.maintenance_type} ${m.technician ?? ''}`.toLowerCase().includes(q))),
+    [maintenance, belongs, q],
+  );
+  const filteredStocktakes = useMemo(() => stocktakes.filter((s) => belongs(s.unit_id)), [stocktakes, belongs]);
+  const filteredStLines = useMemo(() => stocktakeLines.filter((l) => belongs(l.unit_id)), [stocktakeLines, belongs]);
+  const filteredStAssetLines = useMemo(() => stocktakeAssetLines.filter((l) => belongs(l.unit_id)), [stocktakeAssetLines, belongs]);
+  const filteredDisposals = useMemo(() => disposals.filter((d) => belongs(d.unit_id)), [disposals, belongs]);
+  const filteredTransfers = useMemo(
+    () => transfers.filter((t) => belongs(t.from_unit_id) || belongs(t.to_unit_id)),
+    [transfers, belongs],
+  );
+  const filteredAudit = useMemo(
+    () => auditLogs.filter((l) => !l.unit_id || belongs(l.unit_id)),
+    [auditLogs, belongs],
+  );
+  const filteredSummary = useMemo(
+    () => summary.filter((s) => units.some((u) => u.code === s.unit_code && belongs(u.id))),
+    [summary, units, belongs],
+  );
+  const unitLabel = unitFilter === 'all' ? 'Semua Unit' : units.find((u) => u.id === unitFilter)?.code ?? 'Unit';
+
+  // Auth states
+  if (user && !role) {
+    return (
+      <AuthGate
+        supabase={supabase}
+        publicMode={false}
+        setPublicMode={setPublicMode}
+        summary={summary}
+        loading={loading}
+        error={error}
+        notice={notice}
+        setError={setError}
+        setNotice={setNotice}
+        signedInWithoutRole
+        onSignOut={() => void signOut()}
+      />
+    );
   }
-  async function returnLoan(l: Loan) { const now = new Date().toISOString(); const {error:e} = await supabase.from('asset_loans').update({returned_at:now,return_condition:'Belum diverifikasi'}).eq('id',l.id); if(e){setError(e.message);return;} const {error:ae}=await supabase.from('assets').update({status:'available'}).eq('id',l.asset_id); if(ae){setError(`Pinjaman ditutup, tetapi status aset gagal diperbarui: ${ae.message}`);return;} await loadAll(); setNotice('Pengembalian dicatat.'); }
-  async function updateRole(id: string, nextRole: Role) { if(role!=='super_admin'||id===user?.id)return; const{error:e}=await supabase.from('profiles').update({role:nextRole}).eq('id',id); if(e)setError(e.message);else await loadAll(); }
-  async function updateActive(id:string,is_active:boolean) { if(role!=='super_admin'||id===user?.id)return; const{error:e}=await supabase.from('profiles').update({is_active}).eq('id',id); if(e)setError(e.message);else {setManaged(v=>v.map(m=>m.id===id?{...m,is_active}:m));setNotice(is_active?'Akun diaktifkan.':'Akun dinonaktifkan.');} }
-  async function toggleUserUnit(userId:string,unitId:string) { if(role!=='super_admin')return; const current=unitAccess[userId]??[]; const exists=current.includes(unitId); const{error:e}=exists?await supabase.from('user_unit_access').delete().eq('user_id',userId).eq('unit_id',unitId):await supabase.from('user_unit_access').insert({user_id:userId,unit_id:unitId,can_operate:true}); if(e){setError(e.message);return;} setUnitAccess(v=>({...v,[userId]:exists?current.filter(id=>id!==unitId):[...current,unitId]})); }
-  function exportCsv(rows: Row[], filename: string) { if (!rows.length) { setNotice('Tidak ada baris untuk diekspor.'); return; } const keys=Object.keys(rows[0]); const esc=(x:any)=>`"${String(x??'').replaceAll('"','""')}"`; const csv=[keys.join(','),...rows.map(r=>keys.map(k=>esc(r[k])).join(','))].join('\r\n'); const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'}));a.download=filename;a.click();URL.revokeObjectURL(a.href); }
-  function toggleQr(id:string) { setSelectedQr(v=>v.includes(id)?v.filter(x=>x!==id):[...v,id]); }
 
-  const title = page === 'Dashboard' ? 'Dashboard' : page;
-  const textField = (label: string, name: string, type = 'text', required = false) => <label>{label}<input type={type} value={formData[name] ?? ''} required={required} onChange={e=>setField(name,e.target.value)}/></label>;
-  const selectField = (label: string, name: string, options: {value:string;label:string}[], required = false, disabled = false) => <label>{label}<select value={formData[name] ?? ''} required={required} disabled={disabled} onChange={e=>setField(name,e.target.value)}><option value="">Pilih…</option>{options.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</select></label>;
-  const pageAction = () => {
-    if (!isStaff) return null;
-    if (page==='Aset Tetap') return <button className="primary-btn" onClick={()=>openForm('asset')}><Plus size={16}/>Tambah aset</button>;
-    if (page==='Barang Habis Pakai'&&isAdmin) return <button className="primary-btn" onClick={()=>openForm('catalog')}><Plus size={16}/>Tambah item</button>;
-    if (page==='Pengadaan & Penerimaan') return <button className="primary-btn" onClick={()=>openForm('procurement')}><Plus size={16}/>Catat pengadaan</button>;
-    if (page==='Stock Opname') return <button className="primary-btn" onClick={()=>openForm('stocktake')}><Plus size={16}/>Sesi opname</button>;
-    if (page==='Peminjaman & Mutasi') return <button className="primary-btn" onClick={()=>openForm('loan')}><Plus size={16}/>Catat pinjaman</button>;
-    if (page==='Perawatan') return <button className="primary-btn" onClick={()=>openForm('maintenance')}><Plus size={16}/>Catat perawatan</button>;
-    if (page==='Cetak QR') return <button className="primary-btn" disabled={!selectedQr.length} onClick={()=>window.print()}><Printer size={16}/>Cetak {selectedQr.length||''} label</button>;
-    return null;
-  };
+  if (!user) {
+    return (
+      <AuthGate
+        supabase={supabase}
+        publicMode={publicMode}
+        setPublicMode={setPublicMode}
+        summary={summary}
+        loading={loading}
+        error={error}
+        notice={notice}
+        setError={setError}
+        setNotice={setNotice}
+      />
+    );
+  }
 
-  if (user && !role) return <main className="auth-shell"><section className="auth-card"><div className="brand-symbol"><Boxes/></div><p className="eyebrow">INVENTARIS SEKOLAH</p><h1>Memeriksa akses…</h1><p className="subtle">Menyiapkan profil dan batas akses unit.</p>{error&&<p className="error-msg">{error}</p>}<button className="secondary-btn full" onClick={signOut}><LogOut size={16}/>Keluar</button></section></main>;
+  const visibleNav = NAV_ITEMS.filter((n) => !n.superOnly || isSuperAdmin);
 
-  if (!user && !publicMode) return <main className="auth-shell"><section className="auth-card"><div className="brand-symbol"><Boxes/></div><p className="eyebrow">INVENTARIS SEKOLAH</p><h1>{authMode==='login'?'Masuk ke akun':'Daftar akun Guest'}</h1><p className="subtle">{authMode==='login'?'Masuk dengan akun sekolah.':'Pendaftaran publik mendapat akses Guest; verifikasi email jika diminta.'}</p><form className="auth-form" onSubmit={async e=>{e.preventDefault();setError('');const fd=new FormData(e.currentTarget);const email=String(fd.get('email')).trim(),password=String(fd.get('password'));if(authMode==='login'){const{error:e2}=await supabase.auth.signInWithPassword({email,password});if(e2)setError(e2.message);}else{const{data,error:e2}=await supabase.auth.signUp({email,password,options:{data:{full_name:signupName.trim()}}});if(e2)setError(e2.message);else if(!data.session)setNotice('Akun Guest dibuat. Cek inbox untuk verifikasi email.');else setNotice('Akun Guest berhasil dibuat.');}}}>{authMode==='signup'&&<label>Nama lengkap<input value={signupName} onChange={e=>setSignupName(e.target.value)} required autoComplete="name"/></label>}<label>Email<input name="email" type="email" required autoComplete="email"/></label><label>Kata sandi<input name="password" type="password" required minLength={8} autoComplete={authMode==='login'?'current-password':'new-password'}/></label>{error&&<p className="error-msg">{error}</p>}{notice&&<p className="success-msg">{notice}</p>}<button className="primary-btn full"><LogIn size={16}/>{authMode==='login'?'Masuk':'Daftar sebagai Guest'}</button></form><button className="text-btn" onClick={()=>{setAuthMode(authMode==='login'?'signup':'login');setError('');setNotice('');}}>{authMode==='login'?'Belum punya akun? Daftar Guest':'Sudah punya akun? Masuk'}</button><button className="text-btn" onClick={()=>{setPublicMode(true);setError('');setNotice('');}}>Lihat ringkasan publik</button></section></main>;
+  return (
+    <main className="app-shell">
+      {mobileMenu && <button type="button" className="mobile-scrim" onClick={() => setMobileMenu(false)} aria-label="Tutup menu" />}
+      <aside className={`sidebar ${mobileMenu ? 'sidebar-open' : ''}`}>
+        <div className="brand-row">
+          <div className="brand-mark"><Boxes size={20} /></div>
+          <div className="brand-copy"><b>Inventaris</b><small>SEKOLAH · SSOT</small></div>
+          <button type="button" className="sidebar-close" onClick={() => setMobileMenu(false)}>×</button>
+        </div>
 
-  if ((!user && publicMode) || (user && (role === 'guest' || role === 'global_viewer'))) return <main className="public-shell"><header className="topbar"><div className="brand-row"><div className="brand-mark"><Boxes size={20}/></div><b>Inventaris Sekolah</b></div><div className="head-actions">{user?<button className="secondary-btn" onClick={signOut}><LogOut size={16}/>Keluar</button>:<button className="secondary-btn" onClick={()=>setPublicMode(false)}><LogIn size={16}/>Masuk</button>}</div></header><section className="public-content"><p className="eyebrow">RINGKASAN PUBLIK</p><h1>Inventaris sekolah</h1><p className="subtle">Ringkasan agregat per unit. Rincian aset memerlukan akun dengan akses staf.</p><div className="stat-grid"><article className="stat-card"><span>Total aset tetap</span><strong>{loading?'…':totalAssets.toLocaleString('id-ID')}</strong></article><article className="stat-card"><span>Nilai perolehan tercatat</span><strong>{loading?'…':fmtMoney(totalValue)}</strong></article><article className="stat-card"><span>Aset sedang dipinjam</span><strong>{loading?'…':totalLoaned.toLocaleString('id-ID')}</strong></article></div><section className="panel"><h2>Ringkasan per unit</h2>{visibleSummary.map(r=><div className="summary-row" key={r.unit_code}><b>{r.unit_code} · {r.unit_name}</b><span>{Number(r.total_assets).toLocaleString('id-ID')} aset</span><span>{fmtMoney(Number(r.acquisition_value||0))}</span></div>)}{!visibleSummary.length&&<div className="empty-state">{loading?'Memuat ringkasan…':'Ringkasan belum tersedia.'}</div>}</section></section></main>;
+        <label className="unit-switch">
+          <Building2 size={16} />
+          <select value={unitFilter} onChange={(e) => setUnitFilter(e.target.value)}>
+            <option value="all">Semua unit</option>
+            {availableUnits.map((u) => <option key={u.id} value={u.id}>{u.code}</option>)}
+          </select>
+          <ChevronDown size={14} />
+        </label>
 
-  return <main className="app-shell">
-    {mobileMenu && <button className="mobile-scrim" onClick={()=>setMobileMenu(false)} aria-label="Tutup menu"/>}
-    <aside className={`sidebar ${mobileMenu?'sidebar-open':''}`}>
-      <div className="brand-row"><div className="brand-mark"><Boxes size={20}/></div><div className="brand-copy"><b>Inventaris</b><small>SEKOLAH</small></div><button className="sidebar-close" onClick={()=>setMobileMenu(false)}>×</button></div>
-      <label className="unit-switch"><Building2 size={16}/><select value={unitFilter} onChange={e=>setUnitFilter(e.target.value)}><option value="all">Semua unit</option>{availableUnits.map(u=><option key={u.id} value={u.id}>{u.code}</option>)}</select><ChevronDown size={14}/></label>
-      <p className="nav-label">MENU UTAMA</p><nav className="main-nav">{nav.filter(n=>n.label!=='Pengguna & Peran'||role==='super_admin').map(({label,icon:Icon})=><button key={label} className={`nav-item ${page===label?'active':''}`} onClick={()=>{setPage(label);setMobileMenu(false);setQuery('');}}><Icon size={18}/><span>{label}</span></button>)}</nav>
-      <p className="nav-label pref-label">PREFERENSI</p><nav className="main-nav"><button className={`nav-item ${page==='Pengguna & Peran'?'active':''}`} onClick={()=>setPage('Pengguna & Peran')}><Settings2 size={18}/><span>Akun & peran</span></button></nav>
-      <div className="sidebar-user"><span className="avatar">{(profileName||user?.email||'U').slice(0,2).toUpperCase()}</span><span className="user-meta"><b>{profileName||user?.email}</b><small>{roleNames[role!]||'User'}</small></span><button title="Keluar" className="logout-icon" onClick={signOut}><LogOut size={16}/></button></div>
-    </aside>
-    <section className="work-area"><header className="topbar"><button className="mobile-menu" onClick={()=>setMobileMenu(true)} aria-label="Buka menu">☰</button><div className="crumb">Inventaris Sekolah <span>/</span> <b>{title}</b></div><div className="top-actions"><label className="searchbox"><Search size={16}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Cari kode, nama, peminjam…"/></label><button className="secondary-btn" onClick={()=>loadAll()} title="Refresh"><Activity size={16}/>Segarkan</button></div></header>
-      <div className="page-wrap"><div className="page-head"><div><p className="eyebrow">{page==='Dashboard'?'DATA INVENTARIS · SUPABASE':'OPERASIONAL INVENTARIS'}</p><h1>{title}</h1><p className="subtle">{page==='Barang Habis Pakai'&&'Saldo stok bersumber dari mutasi. Saldo awal lama belum diimpor; jangan anggap nol sebagai stok fisik.'}</p></div><div className="head-actions">{pageAction()}</div></div>
-      {error&&<div className="notice error-msg"><CircleAlert size={16}/>{error}<button onClick={()=>setError('')}>×</button></div>}{notice&&<div className="notice success-msg"><CheckCircle2 size={16}/>{notice}<button onClick={()=>setNotice('')}>×</button></div>}
-      {page==='Dashboard'&&<><div className="stat-grid"><article className="stat-card"><span>Total aset tetap</span><strong>{loading?'…':totalAssets.toLocaleString('id-ID')}</strong><small>Dari tabel aset</small></article><article className="stat-card"><span>Nilai perolehan tercatat</span><strong>{loading?'…':fmtMoney(totalValue)}</strong><small>Hanya biaya yang tersedia</small></article><article className="stat-card"><span>Aset sedang dipinjam</span><strong>{loading?'…':totalLoaned.toLocaleString('id-ID')}</strong><small>Belum dikembalikan</small></article><article className="stat-card"><span>Mutasi stok tercatat</span><strong>{loading?'…':movements.length.toLocaleString('id-ID')}</strong><small>{movements.length?'Baris pergerakan stok':'Belum ada mutasi saldo'}</small></article></div><div className="dashboard-charts"><section className="panel chart-card"><div className="panel-top"><div><h2>Aset & peminjaman per unit</h2><p>Ringkasan unit yang berada dalam cakupan akun</p></div></div><div className="chart-wrap"><Bar data={unitChartData} options={{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'bottom',labels:{usePointStyle:true,boxWidth:8}},tooltip:{mode:'index',intersect:false}},scales:{x:{grid:{display:false}},y:{beginAtZero:true,ticks:{precision:0},grid:{color:'#edf0f5'}}}}}/></div></section><section className="panel chart-card"><div className="panel-top"><div><h2>Status aset</h2><p>Distribusi dari aset yang dapat dilihat akun</p></div></div><div className="chart-wrap chart-donut"><Doughnut data={statusChartData} options={{responsive:true,maintainAspectRatio:false,cutout:'66%',plugins:{legend:{position:'bottom',labels:{usePointStyle:true,boxWidth:8,padding:12}}}}}/></div></section><section className="panel chart-card chart-wide"><div className="panel-top"><div><h2>Nilai pengadaan · 6 bulan</h2><p>Dokumen bertanggal dalam cakupan unit</p></div></div><div className="chart-wrap"><Line data={monthlyChartData} options={{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:{callbacks:{label:(ctx)=>new Intl.NumberFormat('id-ID',{style:'currency',currency:'IDR',maximumFractionDigits:0}).format(Number(ctx.parsed.y||0))}}},scales:{x:{grid:{display:false}},y:{beginAtZero:true,ticks:{callback:(v)=>new Intl.NumberFormat('id-ID',{notation:'compact'}).format(Number(v))},grid:{color:'#edf0f5'}}}}}/></div></section></div><div className="panel-grid"><section className="panel"><h2>Ringkasan per unit</h2>{visibleSummary.map(r=><div className="summary-row" key={r.unit_code}><b>{r.unit_code} · {r.unit_name}</b><span>{Number(r.total_assets).toLocaleString('id-ID')} aset</span><span>{fmtMoney(Number(r.acquisition_value||0))}</span></div>)}</section><section className="panel"><h2>Aktivitas terbaru</h2><p className="subtle">Aset terbaru yang berhasil dimuat dari data migrasi.</p><div className="table-scroll"><table><thead><tr><th>KODE ASET</th><th>NAMA</th><th>UNIT</th><th>KONDISI</th></tr></thead><tbody>{assets.slice(0,8).map(a=><tr key={a.id}><td>{a.asset_code}</td><td>{a.item_catalog?.name}</td><td>{a.units?.code}</td><td>{a.condition}</td></tr>)}</tbody></table></div></section></div></>}
-      {page==='Aset Tetap'&&<section className="panel"><div className="panel-top"><div><h2>Daftar aset tetap <span className="count-pill">{visibleAssets.length}</span></h2><p>Kelola catatan aset live. Kode QR menggunakan kode aset unik.</p></div><button className="secondary-btn" onClick={()=>exportCsv(visibleAssets.map(a=>({kode:a.asset_code,nama:a.item_catalog?.name,unit:a.units?.code,kondisi:a.condition,status:a.status,lokasi:a.locations?.name,tanggal:a.acquired_at,nilai:a.acquisition_cost})), 'aset-sekolah.csv')}><Download size={15}/>Ekspor CSV</button></div><div className="table-scroll"><table><thead><tr><th>KODE</th><th>NAMA BARANG</th><th>UNIT</th><th>LOKASI</th><th>KONDISI</th><th>STATUS</th><th>NILAI</th><th>AKSI</th></tr></thead><tbody>{visibleAssets.map(a=><tr key={a.id}><td className="code-cell">{a.asset_code}</td><td><b>{a.item_catalog?.name??'—'}</b><small>{a.serial_number||'No. seri —'}</small></td><td>{a.units?.code??'—'}</td><td>{a.locations?.name??'—'}</td><td>{a.condition}</td><td><span className="status-pill">{statusNames[a.status]??a.status}</span></td><td>{fmtMoney(a.acquisition_cost)}</td><td className="actions"><button onClick={()=>openForm('asset',a)}>Edit</button><button className="danger-link" onClick={()=>void deleteRow('assets',a.id)}>Hapus</button></td></tr>)}</tbody></table>{!visibleAssets.length&&<div className="empty-state">{loading?'Memuat aset…':'Tidak ada aset sesuai pencarian/filter.'}</div>}</div></section>}
-      {page==='Barang Habis Pakai'&&<><div className="notice info-msg"><CircleAlert size={16}/>Data katalog habis pakai sudah dimigrasikan. Tabel mutasi stok masih kosong karena saldo/transaksi sumber belum lengkap; catat mutasi aktual, jangan gunakan angka impor sebagai saldo.</div><section className="panel"><div className="panel-top"><div><h2>Katalog & saldo mutasi</h2><p>Saldo dihitung dari semua pergerakan tercatat setelah ini.</p></div><button className="secondary-btn" onClick={()=>openForm('movement')}><Plus size={15}/>Catat mutasi</button></div><div className="table-scroll"><table><thead><tr><th>KODE</th><th>NAMA</th><th>SATUAN</th><th>UNIT</th><th>SALDO MUTASI</th><th>MINIMUM</th><th>AKSI</th></tr></thead><tbody>{catalog.filter(c=>c.kind==='consumable'&&c.name.toLowerCase().includes(query.toLowerCase())).map(c=>{const unitId=unitFilter==='all'?null:unitFilter;const balance=unitId?(stockTotals.get(`${unitId}:${c.id}`)??0):units.reduce((sum,u)=>sum+(stockTotals.get(`${u.id}:${c.id}`)??0),0);return <tr key={c.id}><td>{c.item_code}</td><td><b>{c.name}</b></td><td>{c.unit_of_measure}</td><td>{unitFilter==='all'?'Semua unit':units.find(u=>u.id===unitId)?.code}</td><td>{balance.toLocaleString('id-ID')}</td><td>{Number(c.minimum_stock).toLocaleString('id-ID')}</td><td className="actions">{isAdmin&&<><button onClick={()=>openForm('catalog',c)}>Edit katalog</button><button className="danger-link" onClick={()=>void deleteRow('item_catalog',c.id)}>Hapus</button></>}{isStaff&&<button onClick={()=>{setFormKind('movement');setEditId(null);setFormData({...emptyForm('movement'),item_id:c.id,unit_id:unitId??''});}}>Mutasi</button>}</td></tr>})}</tbody></table></div></section><section className="panel"><h2>Mutasi terbaru</h2><div className="table-scroll"><table><thead><tr><th>TANGGAL</th><th>BARANG</th><th>UNIT</th><th>JENIS</th><th>KUANTITAS</th><th>CATATAN</th><th>AKSI</th></tr></thead><tbody>{movements.slice(0,50).map(m=><tr key={m.id}><td>{fmtDate(m.occurred_at)}</td><td>{m.item_catalog?.name}</td><td>{m.units?.code}</td><td>{m.movement_kind}</td><td>{m.quantity_delta}</td><td>{m.note}</td><td className="actions"><button onClick={()=>openForm('movement',m)}>Edit</button><button className="danger-link" onClick={()=>void deleteRow('stock_movements',m.id)}>Hapus</button></td></tr>)}</tbody></table>{!movements.length&&<div className="empty-state">Belum ada mutasi stok di database.</div>}</div></section></>}
-      {page==='Pengadaan & Penerimaan'&&<section className="panel"><div className="panel-top"><div><h2>Dokumen pengadaan <span className="count-pill">{filteredProc.length}</span></h2><p>170 dokumen dan 170 baris sumber yang lolos validasi.</p></div><button className="secondary-btn" onClick={()=>exportCsv(filteredProc.map(p=>({nomor:p.document_number,unit:p.units?.code,pemasok:p.suppliers?.name,jenis:p.document_kind,status:p.status,tanggal:p.document_date,diterima:p.received_at,nilai:p.total_amount})), 'pengadaan.csv')}><Download size={15}/>Ekspor CSV</button></div><div className="table-scroll"><table><thead><tr><th>NOMOR</th><th>UNIT</th><th>PEMASOK</th><th>JENIS</th><th>STATUS</th><th>TANGGAL</th><th>NILAI</th><th>BARIS</th><th>AKSI</th></tr></thead><tbody>{filteredProc.map(p=><tr key={p.id}><td>{p.document_number||'—'}</td><td>{p.units?.code}</td><td>{p.suppliers?.name||'—'}</td><td>{p.document_kind}</td><td>{statusNames[p.status]||p.status}</td><td>{fmtDate(p.document_date)}</td><td>{fmtMoney(Number(p.total_amount))}</td><td>{p.procurement_lines?.length||0}</td><td className="actions"><button onClick={()=>openForm('procurement',p)}>Edit header</button><button className="danger-link" onClick={()=>void deleteRow('procurement_documents',p.id)}>Hapus</button></td></tr>)}</tbody></table></div></section>}
-      {page==='Stock Opname'&&<><div className="notice info-msg"><CircleAlert size={16}/>Riwayat opname dari sheet belum dimigrasikan karena tanggal/unit sumber tidak lengkap. Sesi baru yang dibuat di sini akan tersimpan sebagai draft.</div><section className="panel"><div className="table-scroll"><table><thead><tr><th>JUDUL</th><th>UNIT</th><th>TANGGAL</th><th>STATUS</th><th>CATATAN</th><th>AKSI</th></tr></thead><tbody>{stocktakes.map(s=><tr key={s.id}><td>{s.title}</td><td>{s.units?.code}</td><td>{fmtDate(s.counted_at)}</td><td>{statusNames[s.status]||s.status}</td><td>{s.notes}</td><td className="actions"><button onClick={()=>openForm('stocktake',s)}>Edit</button><button onClick={()=>{setFormKind('countline');setEditId(null);setFormData({...emptyForm('countline'),session_id:s.id,unit_id:s.unit_id});}}>Tambah hitungan</button><button className="danger-link" onClick={()=>void deleteRow('stocktake_sessions',s.id)}>Hapus</button></td></tr>)}</tbody></table>{!stocktakes.length&&<div className="empty-state">Belum ada sesi opname tersimpan.</div>}</div></section><section className="panel"><div className="panel-top"><div><h2>Rincian hitungan</h2><p>{countLines.length} baris hitung yang tersimpan</p></div></div><div className="table-scroll"><table><thead><tr><th>SESI</th><th>BARANG</th><th>UNIT</th><th>LOKASI</th><th>SALDO SISTEM</th><th>FISIK</th><th>SELISIH</th><th>AKSI</th></tr></thead><tbody>{countLines.filter(c=>belongs(c.unit_id)).map(c=><tr key={c.id}><td>{c.stocktake_sessions?.title||'—'}</td><td><b>{c.item_catalog?.name||'—'}</b><small>{c.item_catalog?.item_code}</small></td><td>{c.stocktake_sessions?.units?.code||'—'}</td><td>{c.locations?.name||'—'}</td><td>{Number(c.system_quantity).toLocaleString('id-ID')}</td><td>{Number(c.counted_quantity).toLocaleString('id-ID')}</td><td>{(Number(c.counted_quantity)-Number(c.system_quantity)).toLocaleString('id-ID')}</td><td className="actions"><button onClick={()=>openForm('countline',c)}>Edit</button><button className="danger-link" onClick={()=>void deleteRow('stocktake_lines',c.id)}>Hapus</button></td></tr>)}</tbody></table>{!countLines.length&&<div className="empty-state">Belum ada detail hitungan. Buka sesi untuk menambahkan baris.</div>}</div></section></>}
-      {page==='Peminjaman & Mutasi'&&<section className="panel"><div className="panel-top"><div><h2>Riwayat peminjaman <span className="count-pill">{filteredLoans.length}</span></h2><p>179 riwayat migrasi; 3 masih terbuka saat validasi awal.</p></div></div><div className="table-scroll"><table><thead><tr><th>ASET</th><th>UNIT</th><th>PEMINJAM</th><th>TUJUAN</th><th>TGL PINJAM</th><th>BATAS</th><th>KEMBALI</th><th>AKSI</th></tr></thead><tbody>{filteredLoans.map(l=><tr key={l.id}><td><b>{l.assets?.item_catalog?.name}</b><small>{l.assets?.asset_code}</small></td><td>{l.units?.code}</td><td>{l.borrower_name}</td><td>{l.purpose||'—'}</td><td>{fmtDate(l.borrowed_at)}</td><td>{fmtDate(l.due_at)}</td><td>{l.returned_at?fmtDate(l.returned_at):<span className="status-pill warn">Belum kembali</span>}</td><td className="actions"><button onClick={()=>openForm('loan',l)}>Edit</button>{!l.returned_at&&<button className="small-btn" onClick={()=>void returnLoan(l)}>Catat kembali</button>}<button className="danger-link" onClick={()=>void deleteLoan(l)}>Hapus</button></td></tr>)}</tbody></table></div></section>}
-      {page==='Perawatan'&&<><div className="notice info-msg"><CircleAlert size={16}/>Riwayat perawatan lama belum dapat dipadankan dengan aman ke aset/tanggal sumber. Catatan baru dapat dibuat di sini.</div><section className="panel"><div className="table-scroll"><table><thead><tr><th>TANGGAL</th><th>ASET</th><th>UNIT</th><th>JENIS</th><th>BIAYA</th><th>TEKNISI</th><th>CATATAN</th><th>AKSI</th></tr></thead><tbody>{maintenance.map(m=><tr key={m.id}><td>{fmtDate(m.serviced_at)}</td><td>{m.assets?.item_catalog?.name}<small>{m.assets?.asset_code}</small></td><td>{m.units?.code}</td><td>{m.maintenance_type}</td><td>{fmtMoney(Number(m.cost))}</td><td>{m.technician}</td><td>{m.notes}</td><td className="actions"><button onClick={()=>openForm('maintenance',m)}>Edit</button><button className="danger-link" onClick={()=>void deleteRow('asset_maintenance',m.id)}>Hapus</button></td></tr>)}</tbody></table>{!maintenance.length&&<div className="empty-state">Belum ada catatan perawatan.</div>}</div></section></>}
-      {page==='Laporan'&&<section className="panel"><h2>Ekspor laporan</h2><p className="subtle">Ekspor hanya memakai catatan yang benar-benar ada di database; kolom yang tidak diketahui tetap kosong.</p><div className="report-actions"><button className="secondary-btn" onClick={()=>exportCsv(assets.map(a=>({kode:a.asset_code,nama:a.item_catalog?.name,unit:a.units?.code,lokasi:a.locations?.name,kondisi:a.condition,status:a.status,tanggal:a.acquired_at,nilai:a.acquisition_cost})), 'laporan-aset.csv')}><Download size={15}/>Aset</button><button className="secondary-btn" onClick={()=>exportCsv(filteredProc.map(p=>({nomor:p.document_number,unit:p.units?.code,pemasok:p.suppliers?.name,tanggal:p.document_date,nilai:p.total_amount,status:p.status})), 'laporan-pengadaan.csv')}><Download size={15}/>Pengadaan</button><button className="secondary-btn" onClick={()=>exportCsv(loans.map(l=>({aset:l.assets?.asset_code,peminjam:l.borrower_name,dipinjam:l.borrowed_at,batas:l.due_at,kembali:l.returned_at,unit:l.units?.code})), 'laporan-peminjaman.csv')}><Download size={15}/>Peminjaman</button></div></section>}
-      {page==='Cetak QR'&&<section className="panel qr-panel"><div className="panel-top"><div><h2>Label QR aset</h2><p>Pilih aset, lalu cetak. QR menyimpan kode aset; tidak berisi data pribadi.</p></div><div className="head-actions"><button className="secondary-btn" onClick={()=>setSelectedQr(visibleAssets.map(a=>a.id))}>Pilih hasil filter</button><button className="text-btn" onClick={()=>setSelectedQr([])}>Kosongkan</button></div></div><div className="qr-pick-list">{visibleAssets.map(a=><label key={a.id}><input type="checkbox" checked={selectedQr.includes(a.id)} onChange={()=>toggleQr(a.id)}/><span>{a.asset_code} · {a.item_catalog?.name} · {a.units?.code}</span></label>)}</div><div className="print-sheet">{assets.filter(a=>selectedQr.includes(a.id)).map(a=><article className="qr-label" key={a.id}><QRCodeSVG value={a.asset_code} size={84} level="M" includeMargin/><div><b>{a.item_catalog?.name}</b><strong>{a.asset_code}</strong><small>{a.units?.code} · {a.locations?.name||'Lokasi belum dicatat'}</small></div></article>)}</div>{!selectedQr.length&&<div className="empty-state">Pilih aset untuk menyiapkan label cetak.</div>}</section>}
-      {page==='Pengguna & Peran'&&role==='super_admin'&&<section className="panel"><h2>Kelola akun</h2><p className="subtle">Pendaftar publik menjadi Guest. Super Admin dapat mengubah peran akun lain.</p><div className="table-scroll"><table><thead><tr><th>EMAIL</th><th>NAMA</th><th>PERAN</th><th>CAKUPAN UNIT</th><th>STATUS</th></tr></thead><tbody>{managed.map(m=><tr key={m.id}><td>{m.email}</td><td>{m.full_name}</td><td><select value={m.role} disabled={m.id===user?.id} onChange={e=>void updateRole(m.id,e.target.value as Role)}>{roles.map(r=><option key={r} value={r}>{roleNames[r]}</option>)}</select></td><td>{m.role==='user'?<details className="unit-access-edit"><summary>{unitAccess[m.id]?.length||0} unit</summary><div>{units.map(u=><label key={u.id}><input type="checkbox" checked={(unitAccess[m.id]??[]).includes(u.id)} onChange={()=>void toggleUserUnit(m.id,u.id)}/>{u.code}</label>)}</div></details>:m.role==='admin'?'Semua unit':m.role==='super_admin'?'Semua unit':'Ringkasan publik'}</td><td><button className={`active-toggle ${m.is_active?'is-active':''}`} disabled={m.id===user?.id} onClick={()=>void updateActive(m.id,!m.is_active)}>{m.is_active?'Aktif · Nonaktifkan':'Nonaktif · Aktifkan'}</button></td></tr>)}</tbody></table></div></section>}
-      {page==='Pengguna & Peran'&&role!=='super_admin'&&<div className="panel"><h2>Akses terbatas</h2><p>Menu akun hanya tersedia untuk Super Admin.</p></div>}
-      </div>
-      {formKind && <div className="modal-backdrop" onMouseDown={e=>e.target===e.currentTarget&&closeForm()}><section className="modal-card" role="dialog" aria-modal="true"><div className="modal-head"><div><p className="eyebrow">DATA LIVE · SUPABASE</p><h2>{editId?'Ubah':'Tambah'} {({asset:'aset',catalog:'item katalog',procurement:'dokumen pengadaan',loan:'peminjaman',movement:'mutasi stok',stocktake:'sesi opname',countline:'hasil hitung',maintenance:'perawatan'} as Record<FormKind,string>)[formKind]}</h2></div><button type="button" onClick={closeForm}>×</button></div><form onSubmit={saveForm}><div className="form-grid">
-        {formKind==='asset'&&<>{selectField('Unit','unit_id',units.map(u=>({value:u.id,label:`${u.code} · ${u.name}`})),true)}{selectField('Katalog aset','item_id',catalog.filter(c=>c.kind==='asset').map(c=>({value:c.id,label:`${c.item_code} · ${c.name}`})),true)}{textField('Kode aset','asset_code','text',true)}{textField('Nomor seri','serial_number')}{textField('Tanggal perolehan','acquired_at','date')}{textField('Nilai perolehan','acquisition_cost','number')}{selectField('Lokasi','location_id',locations.filter(l=>!formData.unit_id||l.unit_id===formData.unit_id).map(l=>({value:l.id,label:`${l.code} · ${l.name}`})))}{textField('Penanggung jawab','custodian_name')}{textField('Kondisi','condition','text',true)}{selectField('Status','status',['available','loaned','in_repair','retired','disposed','lost'].map(s=>({value:s,label:statusNames[s]||s})),true)}{<label className="span-2">Catatan<textarea value={formData.notes??''} onChange={e=>setField('notes',e.target.value)}/></label>}</>}
-        {formKind==='catalog'&&<>{textField('Kode item','item_code','text',true)}{textField('Nama barang','name','text',true)}{selectField('Jenis','kind',[{value:'asset',label:'Aset tetap'},{value:'consumable',label:'Barang habis pakai'}],true)}{textField('Satuan','unit_of_measure','text',true)}{textField('Stok minimum','minimum_stock','number')}{selectField('Kategori','category_id',[],false)}{textField('Merek','brand')}{textField('Model','model')}{textField('Spesifikasi','specification')}{selectField('Status','status',[{value:'active',label:'Aktif'},{value:'archived',label:'Arsip'}],true)}</>}
-        {formKind==='procurement'&&<>{selectField('Unit','unit_id',units.map(u=>({value:u.id,label:u.code})),true)}{selectField('Pemasok','supplier_id',suppliers.map(s=>({value:s.id,label:s.name})))}{textField('Nomor dokumen','document_number')}{selectField('Jenis dokumen','document_kind',['proforma','invoice','other'].map(s=>({value:s,label:s})),true)}{selectField('Status','status',['draft','pending_review','partially_received','received','cancelled'].map(s=>({value:s,label:statusNames[s]||s})),true)}{textField('Tanggal dokumen','document_date','date')}{textField('Tanggal diterima','received_at','date')}{textField('Total nilai','total_amount','number')}<p className="form-section-label">Baris pengadaan utama</p>{textField('Deskripsi barang','description','text',true)}{selectField('Katalog barang (opsional)','item_id',catalog.map(c=>({value:c.id,label:`${c.item_code} · ${c.name}`})))}{textField('Jumlah dipesan','quantity_ordered','number',true)}{textField('Jumlah diterima','quantity_received','number',true)}{textField('Harga satuan','unit_cost','number',true)}{<label className="span-2">Catatan<textarea value={formData.notes??''} onChange={e=>setField('notes',e.target.value)}/></label>}</>}
-        {formKind==='loan'&&<>{selectField('Unit','unit_id',units.map(u=>({value:u.id,label:u.code})),true,!!editId)}{selectField(editId?'Aset terkait':'Aset tersedia','asset_id',(editId?assets.filter(a=>a.id===formData.asset_id):assets.filter(a=>a.status==='available'&&(!formData.unit_id||a.unit_id===formData.unit_id))).map(a=>({value:a.id,label:`${a.asset_code} · ${a.item_catalog?.name??''}`})),true,!!editId)}{textField('Nama peminjam','borrower_name','text',true)}{textField('Tujuan','purpose')}{textField('Lokasi penggunaan','use_location')}{textField('Tanggal pinjam','borrowed_at','date',true)}{textField('Batas pengembalian','due_at','date')}{<label className="span-2">Catatan<textarea value={formData.notes??''} onChange={e=>setField('notes',e.target.value)}/></label>}</>}
-        {formKind==='movement'&&<>{selectField('Unit','unit_id',units.map(u=>({value:u.id,label:u.code})),true,!!editId)}{selectField('Barang habis pakai','item_id',catalog.filter(c=>c.kind==='consumable').map(c=>({value:c.id,label:`${c.item_code} · ${c.name}`})),true,!!editId)}{selectField('Jenis mutasi','movement_kind',[{value:'receipt',label:'Penerimaan (+)'},{value:'issue',label:'Pengeluaran (−)'},{value:'adjustment',label:'Penyesuaian (+/−)'},{value:'transfer_in',label:'Transfer masuk (+)'},{value:'transfer_out',label:'Transfer keluar (−)'}],true)}{textField('Jumlah','quantity','number',true)}{textField('Waktu','occurred_at','datetime-local',true)}{selectField('Lokasi','location_id',locations.filter(l=>!formData.unit_id||l.unit_id===formData.unit_id).map(l=>({value:l.id,label:l.name})))}{textField('Catatan','note')}</>}
-        {formKind==='stocktake'&&<>{selectField('Unit','unit_id',units.map(u=>({value:u.id,label:u.code})),true)}{textField('Judul opname','title','text',true)}{textField('Tanggal hitung','counted_at','date',true)}{<label className="span-2">Catatan<textarea value={formData.notes??''} onChange={e=>setField('notes',e.target.value)}/></label>}</>}
-        {formKind==='countline'&&<>{selectField('Sesi','session_id',stocktakes.map(s=>({value:s.id,label:`${s.title} · ${s.units?.code??''}`})),true)}{selectField('Barang','item_id',catalog.filter(c=>c.kind==='consumable').map(c=>({value:c.id,label:`${c.item_code} · ${c.name}`})),true)}{selectField('Lokasi','location_id',locations.filter(l=>!formData.unit_id||l.unit_id===formData.unit_id).map(l=>({value:l.id,label:l.name})))}{textField('Saldo sistem saat hitung','system_quantity','number',true)}{textField('Jumlah fisik dihitung','counted_quantity','number',true)}{<label className="span-2">Catatan<textarea value={formData.note??''} onChange={e=>setField('note',e.target.value)}/></label>}</>}
-        {formKind==='maintenance'&&<>{selectField('Unit','unit_id',units.map(u=>({value:u.id,label:u.code})),true)}{selectField('Aset','asset_id',assets.filter(a=>!formData.unit_id||a.unit_id===formData.unit_id).map(a=>({value:a.id,label:`${a.asset_code} · ${a.item_catalog?.name??''}`})),true)}{textField('Tanggal perawatan','serviced_at','date',true)}{textField('Jenis pekerjaan','maintenance_type','text',true)}{textField('Biaya','cost','number')}{textField('Teknisi','technician')}{<label className="span-2">Catatan<textarea value={formData.notes??''} onChange={e=>setField('notes',e.target.value)}/></label>}</>}
-      </div><div className="form-footer"><button type="button" className="secondary-btn" onClick={closeForm}>Batal</button><button className="primary-btn" disabled={saving}>{saving?'Menyimpan…':'Simpan ke database'}</button></div></form></section></div>}
+        <p className="nav-label">6 ALUR UTAMA</p>
+        <nav className="main-nav">
+          {visibleNav.filter((n) => n.group === 'main').map(({ label, icon: Icon }) => (
+            <button
+              type="button"
+              key={label}
+              className={`nav-item ${page === label ? 'active' : ''}`}
+              onClick={() => { setPage(label); setMobileMenu(false); setQuery(''); }}
+            >
+              <Icon size={18} /><span>{label}</span>
+            </button>
+          ))}
+        </nav>
+
+        <p className="nav-label pref-label">KONTROL &amp; OUTPUT</p>
+        <nav className="main-nav">
+          {visibleNav.filter((n) => n.group === 'ops').map(({ label, icon: Icon }) => (
+            <button
+              type="button"
+              key={label}
+              className={`nav-item ${page === label ? 'active' : ''}`}
+              onClick={() => { setPage(label); setMobileMenu(false); setQuery(''); }}
+            >
+              <Icon size={18} /><span>{label}</span>
+            </button>
+          ))}
+        </nav>
+
+        <p className="nav-label pref-label">SISTEM &amp; AKSES</p>
+        <nav className="main-nav">
+          {visibleNav.filter((n) => n.group === 'admin').map(({ label, icon: Icon }) => (
+            <button
+              type="button"
+              key={label}
+              className={`nav-item ${page === label ? 'active' : ''}`}
+              onClick={() => { setPage(label); setMobileMenu(false); setQuery(''); }}
+            >
+              <Icon size={18} /><span>{label}</span>
+            </button>
+          ))}
+          <Link href="/scan" className="nav-item">
+            <QrCode size={18} /><span>Buka Scanner QR</span>
+          </Link>
+        </nav>
+
+        <div className="sidebar-user">
+          <span className="avatar">{(profileName || user.email || 'U').slice(0, 2).toUpperCase()}</span>
+          <span className="user-meta">
+            <b>{profileName || user.email}</b>
+            <small>{ROLE_LABELS[effRole] ?? 'Viewer'}</small>
+          </span>
+          <button type="button" title="Keluar" className="logout-icon" onClick={() => void signOut()}>
+            <LogOut size={16} />
+          </button>
+        </div>
+      </aside>
+
+      <section className="work-area">
+        <header className="topbar">
+          <button type="button" className="mobile-menu" onClick={() => setMobileMenu(true)} aria-label="Buka menu">☰</button>
+          <div className="crumb">Inventaris Sekolah <span>/</span> <b>{page}</b></div>
+          <div className="top-actions">
+            <label className="searchbox">
+              <Search size={16} />
+              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Cari kode, nama, peminjam…" />
+            </label>
+            <button type="button" className="secondary-btn" onClick={() => void loadAll()} title="Segarkan data">
+              <Activity size={16} /> Segarkan
+            </button>
+          </div>
+        </header>
+
+        <div className="page-wrap">
+          <div className="page-head">
+            <div>
+              <p className="eyebrow">SINGLE SOURCE OF TRUTH · SUPABASE ({unitLabel.toUpperCase()})</p>
+              <h1>{page}</h1>
+            </div>
+            <div className="head-actions">
+              <span className={`pill ${effRole === 'super_admin' ? 'accent' : effRole === 'pj_unit' ? 'ok' : effRole === 'staff' ? 'violet' : 'neutral'}`}>
+                {ROLE_LABELS[effRole]}
+              </span>
+            </div>
+          </div>
+
+          {needsMigration && (
+            <div className="notice warn-msg">
+              <CircleAlert size={16} />
+              <span>
+                Database Supabase yang terhubung belum menjalankan migrasi terbaru. Jalankan <span className="mono">005_extend_enums.sql</span> lalu <span className="mono">006_unified_ssot_workflow.sql</span> di Supabase SQL Editor untuk mengaktifkan seluruh transaksi RPC, SQL View saldo BHP, dan trigger audit otomatis.
+              </span>
+            </div>
+          )}
+          {error && <div className="notice error-msg"><CircleAlert size={16} />{error}<button type="button" onClick={() => setError('')}>×</button></div>}
+          {notice && <div className="notice success-msg"><CheckCircle2 size={16} />{notice}<button type="button" onClick={() => setNotice('')}>×</button></div>}
+
+          {page === 'Dashboard' && (
+            <DashboardView
+              loading={loading}
+              assets={filteredAssets}
+              loans={filteredLoans}
+              procurements={filteredProc}
+              catalog={catalog}
+              stockBalances={stockBalances.filter((b) => belongs(b.unit_id))}
+              maintenance={filteredMaintenance}
+              auditLogs={filteredAudit}
+              summary={filteredSummary}
+              assignedUnitIds={assignedUnitIds}
+              unitFilter={unitFilter}
+              onNavigate={setPage}
+            />
+          )}
+
+          {page === 'Pengadaan' && (
+            <ProcurementView
+              supabase={supabase}
+              procurements={filteredProc}
+              units={availableUnits}
+              suppliers={suppliers}
+              catalog={catalog}
+              locations={locations}
+              canOperate={canOperate}
+              loading={loading}
+              onRefresh={loadAll}
+              onError={setError}
+              onNotice={setNotice}
+            />
+          )}
+
+          {page === 'Aset Tetap' && (
+            <AssetsView
+              supabase={supabase}
+              assets={filteredAssets}
+              transfers={filteredTransfers}
+              units={isSuperAdmin ? units : availableUnits}
+              locations={locations}
+              catalog={catalog}
+              canOperate={canOperate}
+              isSuperAdmin={isSuperAdmin}
+              canStaff={canStaff}
+              loading={loading}
+              onRefresh={loadAll}
+              onError={setError}
+              onNotice={setNotice}
+              onQuickQr={(id) => {
+                setSelectedQr((prev) => (prev.includes(id) ? prev : [...prev, id]));
+                setPage('Cetak QR');
+              }}
+            />
+          )}
+
+          {page === 'Peminjaman' && (
+            <LoansView
+              supabase={supabase}
+              loans={filteredLoans}
+              assets={filteredAssets}
+              units={availableUnits}
+              currentUserId={user.id}
+              currentUserName={profileName}
+              canOperate={canOperate}
+              isSuperAdmin={isSuperAdmin}
+              canStaff={canStaff}
+              loading={loading}
+              onRefresh={loadAll}
+              onError={setError}
+              onNotice={setNotice}
+            />
+          )}
+
+          {page === 'Perawatan' && (
+            <MaintenanceView
+              supabase={supabase}
+              tickets={filteredMaintenance}
+              assets={filteredAssets}
+              units={availableUnits}
+              canOperate={canOperate}
+              canStaff={canStaff}
+              loading={loading}
+              onRefresh={loadAll}
+              onError={setError}
+              onNotice={setNotice}
+            />
+          )}
+
+          {page === 'Kartu Stok BHP' && (
+            <ConsumablesView
+              supabase={supabase}
+              catalog={catalog}
+              movements={filteredMovements}
+              stockBalances={stockBalances}
+              units={availableUnits}
+              allUnits={units}
+              locations={locations}
+              unitFilter={unitFilter}
+              canOperate={canOperate}
+              loading={loading}
+              onRefresh={loadAll}
+              onError={setError}
+              onNotice={setNotice}
+            />
+          )}
+
+          {page === 'Stock Opname' && (
+            <StocktakeView
+              supabase={supabase}
+              sessions={filteredStocktakes}
+              bhpLines={filteredStLines}
+              assetLines={filteredStAssetLines}
+              units={availableUnits}
+              locations={locations}
+              canOperate={canOperate}
+              isSuperAdmin={isSuperAdmin}
+              loading={loading}
+              onRefresh={loadAll}
+              onError={setError}
+              onNotice={setNotice}
+            />
+          )}
+
+          {page === 'Penghapusan' && (
+            <DisposalsView
+              supabase={supabase}
+              disposals={filteredDisposals}
+              assets={filteredAssets}
+              units={availableUnits}
+              canOperate={canOperate}
+              isSuperAdmin={isSuperAdmin}
+              loading={loading}
+              onRefresh={loadAll}
+              onError={setError}
+              onNotice={setNotice}
+            />
+          )}
+
+          {page === 'Master Data' && (
+            <MasterDataView
+              supabase={supabase}
+              catalog={catalog}
+              categories={categories}
+              locations={locations.filter((l) => belongs(l.unit_id))}
+              suppliers={suppliers}
+              units={availableUnits}
+              isSuperAdmin={isSuperAdmin}
+              canOperate={canOperate}
+              onRefresh={loadAll}
+              onError={setError}
+              onNotice={setNotice}
+            />
+          )}
+
+          {page === 'Laporan' && (
+            <ReportsView
+              unitLabel={unitLabel}
+              assets={filteredAssets}
+              procurements={filteredProc}
+              loans={filteredLoans}
+              maintenance={filteredMaintenance}
+              catalog={catalog}
+              stockBalances={stockBalances}
+              movements={filteredMovements}
+              stocktakes={filteredStocktakes}
+              stocktakeLines={filteredStLines}
+              unitFilter={unitFilter}
+              assignedUnitIds={assignedUnitIds}
+            />
+          )}
+
+          {page === 'Cetak QR' && (
+            <QrPrintView
+              assets={filteredAssets}
+              allAssets={assets}
+              selectedQr={selectedQr}
+              setSelectedQr={setSelectedQr}
+            />
+          )}
+
+          {page === 'Audit Log' && (
+            <AuditLogsView
+              auditLogs={filteredAudit}
+              notificationLogs={notificationLogs.filter((n) => !n.unit_id || belongs(n.unit_id))}
+              loading={loading}
+            />
+          )}
+
+          {page === 'Pengguna & Peran' && (
+            <UsersView
+              supabase={supabase}
+              currentUserId={user.id}
+              isSuperAdmin={isSuperAdmin}
+              profiles={managed}
+              units={units}
+              unitAccess={unitAccess}
+              onRefresh={loadAll}
+              onError={setError}
+              onNotice={setNotice}
+            />
+          )}
+        </div>
       </section>
-    </main>;
+    </main>
+  );
 }
