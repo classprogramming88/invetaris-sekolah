@@ -19,19 +19,7 @@ npm run build
 
 ## Supabase migrations
 
-The SQL migration files are included under `supabase/migrations/`. Migrations `001`–`004` were part of the earlier schema/RBAC setup and are already applied to production.
-
-To enable the unified SSOT workflow (`alur-sistem-aset-sekolah.html`), apply in **strict order** as separate committed runs in Supabase SQL Editor:
-1. `supabase/migrations/005_extend_enums.sql` — run & commit first (PostgreSQL requires newly added enum values to be committed before use).
-2. `supabase/migrations/006_unified_ssot_workflow.sql` — adds `asset_transfers`, `stocktake_asset_lines`, `notification_logs`, SQL Views (`stock_balances`, `stock_balances_by_unit`, `loan_sla_summary`), immutable append-only BHP ledger guard, asset status guard, automatic `audit_logs` triggers, 13 atomic RPCs, RLS policies, and the `inventory-docs` Storage bucket.
-
-Before applying migrations to another database, inspect its current schema and migration history; do not blindly replay SQL on the production database.
-
-## Optional Environment Variables (Vercel)
-- `NEXT_PUBLIC_APP_URL`: public base URL used when printing QR labels pointing to `/scan/[kode]`.
-- `FONNTE_TOKEN`: server-only WhatsApp Gateway token used by `POST /api/notifications/send` and `GET /api/cron/overdue`.
-- `CRON_SECRET`: bearer token protecting `GET /api/cron/overdue`.
-- `SUPABASE_SERVICE_ROLE_KEY`: server-only key used exclusively by `GET /api/cron/overdue` for anti-spam overdue checks. Never expose this to the browser.
+The SQL migration files are included under `supabase/migrations/`. Migrations `001`–`003` were part of the earlier schema/RBAC setup. Migration `004_allow_scoped_operational_deletes.sql` adds unit-scoped DELETE policies and has already been applied to the live Supabase project. Before applying migrations to another database, inspect its current schema and migration history; do not blindly replay SQL on the production database.
 
 ## Scope and data notes
 

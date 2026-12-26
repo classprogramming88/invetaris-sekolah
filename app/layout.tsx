@@ -1,11 +1,9 @@
 import type { Metadata } from 'next';
 import './globals.css';
 
-export const dynamic = 'force-dynamic';
-
 export const metadata: Metadata = {
-  title: 'Inventaris Sekolah · SSOT',
-  description: 'Dashboard aset tetap, peminjaman 2-tahap, perawatan, stok BHP, stock opname, dan penghapusan sekolah (SMA, SMP, YPDK)',
+  title: 'Inventaris Sekolah',
+  description: 'Dashboard aset dan barang habis pakai sekolah',
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

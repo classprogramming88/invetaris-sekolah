@@ -370,11 +370,11 @@ select u.code as unit_code, u.name as unit_name,
        count(a.id)::integer as total_assets,
        coalesce(sum(a.acquisition_cost), 0)::numeric(16,2) as acquisition_value,
        count(a.id) filter (where a.status = 'loaned')::integer as loaned_assets,
+       (select asset_types from catalog_totals) as asset_types,
+       (select consumable_types from catalog_totals) as consumable_types,
        count(a.id) filter (where a.status = 'in_use')::integer as in_use_assets,
        count(a.id) filter (where a.status = 'available')::integer as available_assets,
-       count(a.id) filter (where a.status = 'in_repair')::integer as in_repair_assets,
-       (select asset_types from catalog_totals) as asset_types,
-       (select consumable_types from catalog_totals) as consumable_types
+       count(a.id) filter (where a.status = 'in_repair')::integer as in_repair_assets
 from public.units u left join public.assets a on a.unit_id = u.id
 group by u.code, u.name;
 
